@@ -1,17 +1,18 @@
 @import "tailwindcss";
 
 @theme {
-  --color-ink: #0a0a0c;
-  --color-panel: #131316;
-  --color-panel-2: #1a1a1e;
+  --color-ink: #121216;
+  --color-panel: #1a1a1f;
+  --color-panel-2: #232329;
   --color-line: rgba(255, 255, 255, 0.08);
-  --color-fog: #a1a1aa;
-  --color-mist: #d4d4d8;
-  --color-paper: #f4f4f5;
+  --color-fog: #9c9ca6;
+  --color-mist: #d6d6dc;
+  --color-paper: #f5f5f7;
   --color-flame: #ff5c33;
   --color-flame-deep: #e8481f;
   --color-moss: #34d399;
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-bebas-neue), "Arial Narrow", Impact, sans-serif;
 }
 
 html {
@@ -36,10 +37,11 @@ body {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  border-radius: 0.5rem;
+  border-radius: 999px;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.625rem 1.25rem;
+  letter-spacing: 0.01em;
+  padding: 0.625rem 1.5rem;
   border: 1px solid transparent;
   cursor: pointer;
   transition:
@@ -67,11 +69,11 @@ body {
 }
 
 .btn-primary {
-  background: var(--color-flame);
-  color: #fff;
+  background: #fff;
+  color: #0c0c0e;
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--color-flame-deep);
+  background: #e4e4e8;
 }
 
 .btn-ghost {
@@ -81,6 +83,16 @@ body {
 }
 .btn-ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.11);
+}
+
+.btn-glass {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+}
+.btn-glass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .btn-danger {
@@ -113,9 +125,9 @@ body {
   background: rgba(255, 255, 255, 0.09);
 }
 .chip[data-active="true"] {
-  background: var(--color-flame);
-  border-color: var(--color-flame);
-  color: #fff;
+  background: #fff;
+  border-color: #fff;
+  color: #0c0c0e;
 }
 
 .icon-btn {
@@ -140,7 +152,7 @@ body {
 
 .card-link {
   display: block;
-  border-radius: 0.75rem;
+  border-radius: 0.625rem;
   overflow: hidden;
   background: var(--color-panel);
   border: 1px solid var(--color-line);

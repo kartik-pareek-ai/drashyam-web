@@ -7,7 +7,6 @@ import { ArrowLeft } from "lucide-react";
 import { markWatched, proxyUrl, updateProgress } from "@/lib/api";
 import type { SubtitleOption } from "@/lib/types";
 import { VideoPlayer, type ProgressInfo } from "@/components/VideoPlayer";
-import { DownloadButton } from "@/components/DownloadButton";
 
 interface WatchParams {
   session: string;
@@ -17,7 +16,6 @@ interface WatchParams {
   id: string;
   season: number;
   episode: number;
-  filename: string;
   label: string;
   stype: number;
   year: string;
@@ -56,7 +54,6 @@ function WatchInner() {
       id: sp.get("id") ?? "",
       season: parseInt(sp.get("season") ?? "0", 10) || 0,
       episode: parseInt(sp.get("episode") ?? "0", 10) || 0,
-      filename: sp.get("filename") ?? "",
       label: sp.get("label") ?? "",
       stype: parseInt(sp.get("stype") ?? "1", 10) || 1,
       year: sp.get("year") ?? "",
@@ -138,7 +135,7 @@ function WatchInner() {
     : "/search";
 
   return (
-    <div className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-[1200px] px-4 pb-6 pt-28 sm:px-6">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Link
           href={backHref}
@@ -157,7 +154,6 @@ function WatchInner() {
           </h1>
           {p.label && <p className="text-[12px] text-fog">{p.label}</p>}
         </div>
-        <DownloadButton sessionId={p.session} filename={p.filename} kind={p.kind} />
       </div>
 
       <VideoPlayer
@@ -182,7 +178,7 @@ export default function WatchPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6">
+        <div className="mx-auto max-w-[1200px] px-4 pb-6 pt-28 sm:px-6">
           <div className="skeleton aspect-video w-full rounded-xl" />
         </div>
       }

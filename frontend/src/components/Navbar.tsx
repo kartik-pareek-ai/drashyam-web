@@ -3,14 +3,14 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Clapperboard, Download, Heart, History, Home, Search } from "lucide-react";
+import { Clapperboard, Heart, History, Home, Info, Search } from "lucide-react";
 
 const NAV = [
   { href: "/", label: "Home", icon: Home },
   { href: "/search", label: "Search", icon: Search },
   { href: "/history", label: "History", icon: History },
   { href: "/favorites", label: "Favorites", icon: Heart },
-  { href: "/downloads", label: "Downloads", icon: Download },
+  { href: "/about", label: "About", icon: Info },
 ];
 
 export function Navbar() {
@@ -25,48 +25,52 @@ export function Navbar() {
   }
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-ink/85 backdrop-blur-md">
-      <div className="mx-auto flex h-14 max-w-[1400px] items-center gap-4 px-4 sm:px-6">
-        <Link href="/" className="flex items-center gap-2 shrink-0" aria-label="Drashyam home">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-flame text-white">
-            <Clapperboard size={17} strokeWidth={2.2} />
+    <header className="fixed inset-x-0 top-0 z-50 bg-gradient-to-b from-black/85 via-black/45 to-transparent">
+      <div className="mx-auto flex h-16 max-w-[1400px] items-center gap-5 px-4 sm:px-6">
+        <Link
+          href="/"
+          className="group flex shrink-0 items-center gap-2.5"
+          aria-label="Drashyam home"
+        >
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-flame text-white transition-transform duration-200 group-hover:scale-105">
+            <Clapperboard size={16} strokeWidth={2.2} />
           </span>
-          <span className="text-[15px] font-bold tracking-tight hidden sm:block">
+          <span className="font-display text-[22px] uppercase leading-none tracking-[0.14em] text-paper">
             Drashyam
           </span>
         </Link>
 
-        <nav className="hidden md:flex items-center gap-1 ml-2">
-          {NAV.map(({ href, label, icon: Icon }) => {
-            const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+        <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">
+          {NAV.map(({ href, label }) => {
+            const active =
+              href === "/" ? pathname === "/" : pathname.startsWith(href);
             return (
               <Link
                 key={href}
                 href={href}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                className={`relative rounded-full px-3.5 py-1.5 text-[13.5px] font-medium transition-colors duration-200 ${
                   active
-                    ? "bg-white/10 text-paper"
-                    : "text-fog hover:text-paper hover:bg-white/5"
+                    ? "bg-white/10 text-white"
+                    : "text-white/60 hover:bg-white/5 hover:text-white"
                 }`}
               >
-                <Icon size={14} />
                 {label}
               </Link>
             );
           })}
         </nav>
 
-        <form onSubmit={onSearch} className="flex-1 max-w-md ml-auto md:ml-4">
+        <form onSubmit={onSearch} className="ml-auto hidden w-full max-w-xs sm:block">
           <div className="relative">
             <Search
               size={15}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-fog pointer-events-none"
+              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40"
             />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search movies, shows..."
-              className="field !py-2 !pl-9 !rounded-full !bg-panel"
+              placeholder="Search titles..."
+              className="w-full rounded-full border border-white/10 bg-white/[0.07] py-2 pl-10 pr-4 text-[13px] text-white backdrop-blur-md transition-colors placeholder:text-white/35 focus:border-white/25 focus:bg-white/[0.1] focus:outline-none"
               aria-label="Search"
             />
           </div>
@@ -74,15 +78,21 @@ export function Navbar() {
       </div>
 
       {/* mobile nav */}
-      <nav className="md:hidden flex items-center gap-1 overflow-x-auto px-3 pb-2 no-scrollbar">
+      <nav
+        className="flex items-center gap-1 overflow-x-auto px-3 pb-3 no-scrollbar md:hidden"
+        aria-label="Primary mobile"
+      >
         {NAV.map(({ href, label, icon: Icon }) => {
-          const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+          const active =
+            href === "/" ? pathname === "/" : pathname.startsWith(href);
           return (
             <Link
               key={href}
               href={href}
               className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
-                active ? "bg-white/10 text-paper" : "text-fog"
+                active
+                  ? "bg-white/15 text-white"
+                  : "bg-white/[0.06] text-white/60"
               }`}
             >
               <Icon size={13} />

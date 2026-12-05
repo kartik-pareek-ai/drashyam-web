@@ -9,9 +9,11 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
+use url::Url;
 
 use crate::proxy::headers::build_headers;
 use crate::proxy::manifest::{rewrite_m3u8, rewrite_mpd};
+use crate::ssrf::is_safe_url;
 use crate::state::{AppState, StreamKind};
 
 #[derive(Debug, Deserialize)]
@@ -56,38 +58,77 @@ pub async fn proxy_handler(
     // session URL itself.
     let is_manifest = !has_override && matches!(session.kind, StreamKind::Dash | StreamKind::Hls);
 
-    let upstream_headers = build_headers(&session.headers, &target_url);
-
-    let mut request = state.http.get(&target_url);
-    for (name, value) in upstream_headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
-    // Forward the client's Range header for seekable playback.
-    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        request = request.header(header::RANGE, range);
-    }
-    if let Some(if_range) = headers
-        .get(header::IF_RANGE)
-        .and_then(|v| v.to_str().ok())
-    {
-        request = request.header(header::IF_RANGE, if_range);
-    }
-
-    let upstream = match request.send().await {
-        Ok(resp) => resp,
-        Err(err) => {
-            tracing::warn!("proxy upstream error for {target_url}: {err}");
-            return error_response(StatusCode::BAD_GATEWAY, "upstream request failed");
+    // Fetch upstream manually so every redirect hop is re-validated against
+    // the SSRF guard — a public URL must not be able to bounce us inward.
+    let mut current = target_url.clone();
+    let mut upstream = None;
+    for _hop in 0..=5 {
+        if !is_safe_url(&current).await {
+            tracing::warn!("proxy blocked unsafe upstream: {current}");
+            return error_response(StatusCode::FORBIDDEN, "upstream url not allowed");
         }
-    };
 
-    let status = upstream.status();
-    if !status.is_success() {
-        return error_response(
-            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-            "upstream returned an error",
-        );
+        let upstream_headers = build_headers(&session.headers, &current);
+        let mut request = state.http_stream.get(&current);
+        for (name, value) in upstream_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        // Forward the client's Range header for seekable playback.
+        if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+            request = request.header(header::RANGE, range);
+        }
+        if let Some(if_range) = headers
+            .get(header::IF_RANGE)
+            .and_then(|v| v.to_str().ok())
+        {
+            request = request.header(header::IF_RANGE, if_range);
+        }
+
+        let resp = match request.send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                tracing::warn!("proxy upstream error for {current}: {err}");
+                return error_response(StatusCode::BAD_GATEWAY, "upstream request failed");
+            }
+        };
+
+        if resp.status().is_redirection() {
+            let location = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            drop(resp);
+            match location.and_then(|loc| {
+                Url::parse(&current)
+                    .ok()
+                    .and_then(|base| base.join(&loc).ok())
+                    .map(|u| u.to_string())
+            }) {
+                Some(next) => {
+                    current = next;
+                    continue;
+                }
+                None => {
+                    return error_response(StatusCode::BAD_GATEWAY, "bad redirect");
+                }
+            }
+        }
+
+        let status = resp.status();
+        if !status.is_success() {
+            return error_response(
+                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+                "upstream returned an error",
+            );
+        }
+        upstream = Some(resp);
+        break;
     }
+    let Some(upstream) = upstream else {
+        return error_response(StatusCode::BAD_GATEWAY, "too many redirects");
+    };
+    let status = upstream.status();
 
     let content_type = upstream
         .headers()
@@ -104,8 +145,8 @@ pub async fn proxy_handler(
         let text = String::from_utf8_lossy(&bytes);
         let base = proxy_base(&session_id);
         let rewritten = match session.kind {
-            StreamKind::Dash => rewrite_mpd(&text, &target_url, &base),
-            StreamKind::Hls => rewrite_m3u8(&text, &target_url, &base),
+            StreamKind::Dash => rewrite_mpd(&text, &current, &base),
+            StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
             StreamKind::File => unreachable!(),
         };
         let mime = if session.kind == StreamKind::Dash {
@@ -147,7 +188,7 @@ pub async fn proxy_handler(
     }
     if !resp_headers.contains_key(header::CONTENT_TYPE) {
         // Best-effort content type from the upstream URL extension.
-        let clean = target_url.split(['?', '#']).next().unwrap_or("");
+        let clean = current.split(['?', '#']).next().unwrap_or("");
         let mime = if clean.ends_with(".mp4") || clean.ends_with(".m4v") {
             "video/mp4"
         } else if clean.ends_with(".webm") {

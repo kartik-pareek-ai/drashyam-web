@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
+use crate::ssrf::is_safe_url;
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +36,9 @@ pub async fn poster(
 ) -> Response {
     if !(query.url.starts_with("http://") || query.url.starts_with("https://")) {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    if !is_safe_url(&query.url).await {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let Some(bytes) = state.service.fetch_poster_bytes(&query.url).await else {
         return StatusCode::NOT_FOUND.into_response();

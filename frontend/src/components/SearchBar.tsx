@@ -33,7 +33,7 @@ export function SearchBar({ initial = "" }: { initial?: string }) {
     timer.current = setTimeout(() => {
       suggest(q)
         .then((s) => {
-          setSuggestions(s.slice(0, 8));
+          setSuggestions([...new Set(s)].slice(0, 8));
           setOpen(true);
         })
         .catch(() => setSuggestions([]));
@@ -76,8 +76,8 @@ export function SearchBar({ initial = "" }: { initial?: string }) {
 
       {open && suggestions.length > 0 && (
         <ul className="absolute z-30 mt-2 w-full overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/60">
-          {suggestions.map((s) => (
-            <li key={s}>
+          {suggestions.map((s, i) => (
+            <li key={`${s}-${i}`}>
               <button
                 type="button"
                 onClick={() => go(s)}

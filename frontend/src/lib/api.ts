@@ -1,6 +1,5 @@
 import type {
   CatalogItem,
-  DownloadJob,
   FavoriteItem,
   HomepageResponse,
   MediaDetails,
@@ -215,30 +214,3 @@ export function removeFavorite(f: {
   return request(`/api/favorites/remove?${params}`, { method: "DELETE" });
 }
 
-// ---- downloads ----
-
-export function downloads(): Promise<DownloadJob[]> {
-  return request("/api/downloads");
-}
-
-export function createDownload(
-  sessionId: string,
-  filename?: string,
-): Promise<{ id: string; filename: string }> {
-  return request("/api/downloads", {
-    method: "POST",
-    body: JSON.stringify({ session_id: sessionId, filename }),
-  });
-}
-
-export function cancelDownload(id: string): Promise<{ ok: boolean }> {
-  return request(`/api/downloads/${id}/cancel`, { method: "POST" });
-}
-
-export function removeDownload(id: string): Promise<{ ok: boolean }> {
-  return request(`/api/downloads/${id}`, { method: "DELETE" });
-}
-
-export function downloadFileUrl(id: string): string {
-  return `${API_BASE}/api/downloads/${id}/file`;
-}

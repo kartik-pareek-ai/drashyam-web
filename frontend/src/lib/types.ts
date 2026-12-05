@@ -144,21 +144,3 @@ export interface FavoriteItem {
   added_at: number;
 }
 
-export type DownloadStatus =
-  | "queued"
-  | "downloading"
-  | "paused"
-  | "completed"
-  | "failed"
-  | "cancelled";
-
-export interface DownloadJob {
-  id: string;
-  filename: string;
-  downloaded: number;
-  total: number | null;
-  bytes_per_second: number;
-  status: DownloadStatus;
-  error: string | null;
-  path: string | null;
-}

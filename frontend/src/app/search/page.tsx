@@ -49,7 +49,7 @@ function SearchPageInner() {
   }, [q, provider]);
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-28 sm:px-6">
       <SearchBar initial={q} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -89,8 +89,8 @@ function SearchPageInner() {
           ? Array.from({ length: 12 }).map((_, i) => (
               <MovieCardSkeleton key={i} />
             ))
-          : items.map((item) => (
-              <div key={`${item.id.provider}:${item.id.value}`} className="w-full">
+          : items.map((item, i) => (
+              <div key={`${item.id.provider}:${item.id.value}-${i}`} className="w-full">
                 <MovieCard item={item} />
               </div>
             ))}
@@ -116,7 +116,7 @@ export default function SearchPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+        <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-28 sm:px-6">
           <div className="skeleton h-12 w-full max-w-2xl rounded-xl" />
         </div>
       }

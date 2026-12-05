@@ -91,7 +91,7 @@ function DetailsInner() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-28 sm:px-6">
         <div className="skeleton h-6 w-32 rounded" />
         <div className="mt-6 flex gap-6">
           <div className="skeleton hidden aspect-[2/3] w-56 rounded-xl md:block" />
@@ -108,7 +108,7 @@ function DetailsInner() {
 
   if (error || !data) {
     return (
-      <div className="mx-auto max-w-[1400px] px-4 py-16 text-center sm:px-6">
+      <div className="mx-auto max-w-[1400px] px-4 pb-16 pt-28 text-center sm:px-6">
         <p className="text-[15px] text-fog">{error ?? "Title not found."}</p>
         <Link href="/search" className="btn btn-ghost mt-4">
           Back to search
@@ -129,7 +129,7 @@ function DetailsInner() {
 
   return (
     <div className="pb-16">
-      <div className="mx-auto max-w-[1400px] px-4 pt-6 sm:px-6">
+      <div className="mx-auto max-w-[1400px] px-4 pb-16 pt-28 sm:px-6">
         <Link
           href="/search"
           className="inline-flex items-center gap-1.5 text-[13px] font-medium text-fog transition-colors hover:text-paper"
@@ -299,7 +299,7 @@ export default function DetailsPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+        <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-28 sm:px-6">
           <div className="skeleton h-6 w-32 rounded" />
           <div className="mt-6 flex gap-6">
             <div className="skeleton hidden aspect-[2/3] w-56 rounded-xl md:block" />

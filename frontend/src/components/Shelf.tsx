@@ -25,9 +25,9 @@ export function Shelf({
                 <MovieCardSkeleton />
               </div>
             ))
-          : items.map((item) => (
+          : items.map((item, i) => (
               <div
-                key={`${item.id.provider}:${item.id.value}`}
+                key={`${item.id.provider}:${item.id.value}-${i}`}
                 className="shelf-item"
               >
                 <MovieCard item={item} />
