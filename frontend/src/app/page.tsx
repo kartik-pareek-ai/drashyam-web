@@ -1,0 +1,135 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { ArrowRight, Popcorn } from "lucide-react";
+import { history, homepage, favorites } from "@/lib/api";
+import type { CatalogItem, FavoriteItem, WatchHistoryItem } from "@/lib/types";
+import { Hero } from "@/components/Hero";
+import { Shelf } from "@/components/Shelf";
+import { MovieCard } from "@/components/MovieCard";
+
+function historyToCatalog(item: WatchHistoryItem): CatalogItem {
+  return {
+    id: { provider: (item.provider as CatalogItem["id"]["provider"]) ?? "moviebox", value: item.subject_id },
+    title:
+      item.episode > 0 && item.stype === 2
+        ? `${item.title} · S${item.season}E${item.episode}`
+        : item.title,
+    media_type: item.stype === 2 ? "series" : "movie",
+    year: item.release_year || null,
+    poster_url: item.cover_url,
+    season_count: null,
+  };
+}
+
+function favoriteToCatalog(item: FavoriteItem): CatalogItem {
+  return {
+    id: { provider: (item.provider as CatalogItem["id"]["provider"]) ?? "moviebox", value: item.subject_id },
+    title: item.title,
+    media_type: item.stype === 2 ? "series" : "movie",
+    year: item.release_year || null,
+    poster_url: item.cover_url,
+    season_count: null,
+  };
+}
+
+export default function HomePage() {
+  const [discover, setDiscover] = useState<CatalogItem[]>([]);
+  const [continueWatching, setContinueWatching] = useState<CatalogItem[]>([]);
+  const [favs, setFavs] = useState<CatalogItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.allSettled([
+      homepage("2", 1),
+      history(),
+      favorites(),
+    ]).then(([homeRes, histRes, favRes]) => {
+      if (cancelled) return;
+      if (homeRes.status === "fulfilled") {
+        setDiscover(homeRes.value.items);
+      } else {
+        setError("Could not reach the DRASHYAM backend. Is it running on :8080?");
+      }
+      if (histRes.status === "fulfilled") {
+        setContinueWatching(
+          histRes.value
+            .filter((h) => !h.completed && h.progress_seconds > 0)
+            .slice(0, 12)
+            .map(historyToCatalog),
+        );
+      }
+      if (favRes.status === "fulfilled") {
+        setFavs(favRes.value.slice(0, 12).map(favoriteToCatalog));
+      }
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const featured = discover[0];
+
+  return (
+    <div className="pb-16">
+      {featured && !loading ? (
+        <Hero item={featured} />
+      ) : (
+        <div className="relative overflow-hidden">
+          <div className="mx-auto flex min-h-[300px] max-w-[1400px] items-center px-4 pt-28 sm:px-6">
+            <div className="max-w-xl">
+              <h1 className="text-balance text-4xl font-bold leading-[1.05] tracking-tight sm:text-5xl">
+                Stream movies &amp; shows
+              </h1>
+              <p className="mt-4 max-w-lg text-[15px] leading-relaxed text-mist/90">
+                Search the catalog, pick a quality and audio track, and start
+                watching — all through the DRASHYAM backend.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
+        {error && (
+          <div className="mt-10 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-[14px] text-amber-200">
+            {error}
+          </div>
+        )}
+
+        <Shelf
+          title="Discover"
+          items={discover.slice(featured ? 1 : 0, featured ? 13 : 12)}
+          loading={loading}
+        />
+
+        {continueWatching.length > 0 && (
+          <Shelf title="Continue watching" items={continueWatching} />
+        )}
+
+        {favs.length > 0 && <Shelf title="Favorites" items={favs} />}
+
+        {!loading && discover.length === 0 && !error && (
+          <div className="mt-16 flex flex-col items-center gap-4 text-center">
+            <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-panel text-fog">
+              <Popcorn size={24} />
+            </span>
+            <div>
+              <h2 className="text-lg font-semibold">Nothing here yet</h2>
+              <p className="mt-1 text-[14px] text-fog">
+                Search for a title to get started.
+              </p>
+            </div>
+            <Link href="/search" className="btn btn-primary">
+              Search <ArrowRight size={15} />
+            </Link>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,127 @@
+"use client";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import type { CatalogItem, ProviderKind } from "@/lib/types";
+import { search } from "@/lib/api";
+import { SearchBar } from "@/components/SearchBar";
+import { MovieCard, MovieCardSkeleton } from "@/components/MovieCard";
+import { SearchX } from "lucide-react";
+
+const PROVIDERS: { kind: ProviderKind; label: string }[] = [
+  { kind: "moviebox", label: "MovieBox" },
+  { kind: "fourkhdhub", label: "4KHDHub" },
+  { kind: "dramachi", label: "Dramachi" },
+];
+
+function SearchPageInner() {
+  const params = useSearchParams();
+  const q = params.get("q") ?? "";
+  const [provider, setProvider] = useState<ProviderKind>("moviebox");
+  const [items, setItems] = useState<CatalogItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [exhausted, setExhausted] = useState(false);
+
+  const runSearch = useCallback(
+    (query: string, prov: ProviderKind, p: number, append: boolean) => {
+      if (!query.trim()) return;
+      setLoading(true);
+      setError(null);
+      search(query, prov, p)
+        .then((res) => {
+          setItems((prev) => (append ? [...prev, ...res] : res));
+          setExhausted(res.length < 15);
+          setPage(p);
+        })
+        .catch((e) => setError(e?.message ?? "Search failed"))
+        .finally(() => setLoading(false));
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setItems([]);
+    setExhausted(false);
+    runSearch(q, provider, 1, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, provider]);
+
+  return (
+    <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+      <SearchBar initial={q} />
+
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        {PROVIDERS.map((p) => (
+          <button
+            key={p.kind}
+            type="button"
+            className="chip"
+            data-active={provider === p.kind}
+            onClick={() => setProvider(p.kind)}
+          >
+            {p.label}
+          </button>
+        ))}
+        {loading && (
+          <span className="ml-2 text-[12px] text-fog">Searching…</span>
+        )}
+      </div>
+
+      {error && (
+        <p className="mt-6 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2.5 text-[13px] text-red-300">
+          {error}
+        </p>
+      )}
+
+      {!loading && !error && items.length === 0 && q && (
+        <div className="mt-16 flex flex-col items-center gap-3 text-center">
+          <SearchX size={28} className="text-fog" />
+          <p className="text-[15px] text-fog">
+            No results for &ldquo;{q}&rdquo; on {provider}.
+          </p>
+        </div>
+      )}
+
+      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        {loading && items.length === 0
+          ? Array.from({ length: 12 }).map((_, i) => (
+              <MovieCardSkeleton key={i} />
+            ))
+          : items.map((item) => (
+              <div key={`${item.id.provider}:${item.id.value}`} className="w-full">
+                <MovieCard item={item} />
+              </div>
+            ))}
+      </div>
+
+      {items.length > 0 && !exhausted && (
+        <div className="mt-8 flex justify-center">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={loading}
+            onClick={() => runSearch(q, provider, page + 1, true)}
+          >
+            {loading ? "Loading…" : "Load more"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function SearchPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+          <div className="skeleton h-12 w-full max-w-2xl rounded-xl" />
+        </div>
+      }
+    >
+      <SearchPageInner />
+    </Suspense>
+  );
+}

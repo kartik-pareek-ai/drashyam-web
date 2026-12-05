@@ -1,0 +1,21 @@
+[package]
+name = "drashyam-web-backend"
+version = "0.1.0"
+edition = "2021"
+description = "Web streaming backend for DRASHYAM providers"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drashyam = { git = "https://github.com/kartik-pareek-ai/drashyam", branch = "main" }
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"

@@ -1,0 +1,305 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { ChevronDown, Play, RefreshCw } from "lucide-react";
+import type { MediaDetails, ProviderKind, Release, SubtitleOption } from "@/lib/types";
+import { play, streams, subtitles } from "@/lib/api";
+import { formatBytes, qualityRank, resolutionLabel } from "@/lib/utils";
+import { useRouter } from "next/navigation";
+
+interface StreamPickerProps {
+  details: MediaDetails;
+  provider: ProviderKind;
+  subjectId: string;
+  season: number;
+  episode: number;
+}
+
+export function StreamPicker({
+  details,
+  provider,
+  subjectId,
+  season,
+  episode,
+}: StreamPickerProps) {
+  const router = useRouter();
+  const [releases, setReleases] = useState<Release[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Release | null>(null);
+  const [mirrorIndex, setMirrorIndex] = useState(0);
+  const [subOptions, setSubOptions] = useState<SubtitleOption[]>([]);
+  const [subIndex, setSubIndex] = useState(0); // 0 = none
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+
+  const siblingIds = useMemo(
+    () => details.dubs.map((d) => d.subject_id).filter(Boolean),
+    [details],
+  );
+
+  // Fetch streams whenever subject/season/episode changes.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setSelected(null);
+    setSubOptions([]);
+    setSubIndex(0);
+    streams(subjectId, provider, season, episode)
+      .then((list) => {
+        if (cancelled) return;
+        setReleases(list);
+        if (list.length > 0) setSelected(list[0]);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e?.message ?? "Failed to load streams");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subjectId, provider, season, episode]);
+
+  // Fetch subtitles when a release with a resource id is selected.
+  useEffect(() => {
+    setSubOptions([]);
+    setSubIndex(0);
+    if (!selected?.resource_id) return;
+    let cancelled = false;
+    subtitles(subjectId, selected.resource_id, siblingIds, season, episode)
+      .then((opts) => {
+        if (!cancelled) setSubOptions(opts);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selected, subjectId, siblingIds, season, episode]);
+
+  // Unique quality options sorted by resolution desc.
+  const qualityOptions = useMemo(() => {
+    const seen = new Map<string, Release>();
+    for (const r of releases) {
+      const key = `${r.quality ?? "auto"}|${r.codec ?? ""}|${r.language ?? ""}`;
+      if (!seen.has(key)) seen.set(key, r);
+    }
+    return [...seen.values()].sort(
+      (a, b) => qualityRank(b.quality) - qualityRank(a.quality),
+    );
+  }, [releases]);
+
+  async function startWatching() {
+    if (!selected || starting) return;
+    setStarting(true);
+    setStartError(null);
+    try {
+      const res = await play(selected, mirrorIndex);
+      const params = new URLSearchParams({
+        session: res.session_id,
+        kind: res.kind,
+        title: details.title,
+        provider,
+        id: subjectId,
+        season: String(season),
+        episode: String(episode),
+        filename: res.filename,
+        label: res.source_label,
+        stype:
+          details.media_type === "series" || details.seasons.length > 0 ? "2" : "1",
+        year: details.year ?? "",
+        cover: details.poster_url ?? "",
+        duration: details.duration ?? "",
+      });
+      if (subIndex > 0 && subOptions[subIndex - 1]) {
+        params.set("sub", subOptions[subIndex - 1].url);
+        params.set("subname", subOptions[subIndex - 1].name);
+      }
+      router.push(`/watch?${params.toString()}`);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : "Failed to start playback");
+      setStarting(false);
+    }
+  }
+
+  const isSeries = season > 0 || episode > 0 || details.seasons.length > 0;
+
+  return (
+    <div className="rounded-2xl border border-line bg-panel p-5">
+      <div className="flex items-center justify-between">
+        <h3 className="text-[15px] font-semibold">Choose a stream</h3>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            streams(subjectId, provider, season, episode)
+              .then(setReleases)
+              .catch(() => {})
+              .finally(() => setLoading(false));
+          }}
+          className="icon-btn"
+          aria-label="Refresh streams"
+          disabled={loading}
+        >
+          <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
+        </button>
+      </div>
+
+      {loading && (
+        <div className="mt-4 space-y-2">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="skeleton h-12 w-full rounded-lg" />
+          ))}
+        </div>
+      )}
+
+      {!loading && error && (
+        <p className="mt-4 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2.5 text-[13px] text-red-300">
+          {error}
+        </p>
+      )}
+
+      {!loading && !error && releases.length === 0 && (
+        <p className="mt-4 text-[13px] text-fog">
+          No streams found for this{isSeries ? " episode" : " title"}. Try another
+          provider or check back later.
+        </p>
+      )}
+
+      {!loading && !error && releases.length > 0 && (
+        <div className="mt-4 space-y-4">
+          {/* quality */}
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium uppercase tracking-wide text-fog">
+              Quality
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {qualityOptions.map((r) => {
+                const active = selected === r;
+                return (
+                  <button
+                    key={`${r.quality}-${r.codec}-${r.filename}`}
+                    type="button"
+                    className="chip"
+                    data-active={active}
+                    onClick={() => {
+                      setSelected(r);
+                      setMirrorIndex(0);
+                    }}
+                  >
+                    {resolutionLabel(r.quality)}
+                    {r.codec ? ` · ${r.codec}` : ""}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* mirrors (when >1) */}
+          {selected && selected.mirrors.length > 1 && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium uppercase tracking-wide text-fog">
+                Server
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {selected.mirrors.map((m, i) => (
+                  <button
+                    key={m.label + i}
+                    type="button"
+                    className="chip"
+                    data-active={mirrorIndex === i}
+                    onClick={() => setMirrorIndex(i)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* subtitles */}
+          {selected?.resource_id !== undefined && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium uppercase tracking-wide text-fog">
+                Subtitles
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="chip"
+                  data-active={subIndex === 0}
+                  onClick={() => setSubIndex(0)}
+                >
+                  Off
+                </button>
+                {subOptions.map((s, i) => (
+                  <button
+                    key={s.url + i}
+                    type="button"
+                    className="chip"
+                    data-active={subIndex === i + 1}
+                    onClick={() => setSubIndex(i + 1)}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+                {subOptions.length === 0 && selected?.resource_id && (
+                  <span className="text-[12px] text-fog">None available</span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* release info + start */}
+          {selected && (
+            <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-medium text-paper">
+                  {selected.filename}
+                </p>
+                <p className="mt-0.5 text-[12px] text-fog">
+                  {[
+                    resolutionLabel(selected.quality),
+                    selected.codec,
+                    selected.language,
+                    formatBytes(selected.size_bytes),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={startWatching}
+                disabled={starting}
+              >
+                {starting ? (
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                ) : (
+                  <Play size={15} fill="currentColor" />
+                )}
+                {starting ? "Starting…" : "Start watching"}
+              </button>
+            </div>
+          )}
+          {startError && (
+            <p className="text-[13px] text-red-400">{startError}</p>
+          )}
+        </div>
+      )}
+
+      {/* language (dubs) selector is handled by parent via subject change;
+          expose a hint when multiple dubs exist */}
+      {details.dubs.length > 1 && (
+        <p className="mt-3 flex items-center gap-1.5 text-[12px] text-fog">
+          <ChevronDown size={12} />
+          {details.dubs.length} audio languages available — pick one above the
+          stream list.
+        </p>
+      )}
+    </div>
+  );
+}
