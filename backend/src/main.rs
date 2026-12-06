@@ -85,12 +85,12 @@ async fn main() {
         .fallback_service(ServeDir::new(
             std::env::var("WEB_DIST").unwrap_or_else(|_| "../frontend/out".to_string()),
         ))
-        .layer(axum_middleware::from_fn(middleware::security_headers))
         .layer(axum_middleware::from_fn_with_state(
             rate_limiter,
             middleware::rate_limit,
         ))
         .layer(cors)
+        .layer(axum_middleware::from_fn(middleware::security_headers))
         .with_state(state);
 
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {

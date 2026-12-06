@@ -60,7 +60,7 @@ export default function HomePage() {
       })
       .catch(() => {
         if (cancelled) return;
-        setError("Could not reach the DRASHYAM backend. Is it running on :8080?");
+        setError("Could not load the catalog.");
         setLoading(false);
       });
     return () => {
@@ -93,7 +93,7 @@ export default function HomePage() {
       <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
         {error && (
           <div className="mt-10 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-[14px] text-amber-200">
-            {error}
+            {error} <button className="underline" onClick={() => window.location.reload()}>Retry</button>
           </div>
         )}
 

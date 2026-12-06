@@ -86,7 +86,7 @@ function SearchPageInner() {
 
       {error && (
         <p className="mt-6 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2.5 text-[13px] text-red-300">
-          {error}
+          {error} <button className="underline" onClick={() => runSearch(q, provider, items.length ? page + 1 : 1, items.length > 0)}>Retry</button>
         </p>
       )}
 

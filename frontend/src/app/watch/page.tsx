@@ -132,7 +132,7 @@ function WatchInner() {
   }
 
   const backHref = p.id
-    ? `/details/${encodeURIComponent(p.id)}?provider=${p.provider}`
+    ? `/details/${encodeURIComponent(p.id)}?provider=${encodeURIComponent(p.provider)}&season=${p.season}&episode=${p.episode}`
     : "/search";
 
   return (
@@ -155,6 +155,9 @@ function WatchInner() {
           </h1>
           {p.label && <p className="text-[12px] text-fog">{p.label}</p>}
         </div>
+        {p.kind !== "file" && (
+          <Link className="btn btn-ghost" href={backHref}>Find a file mirror to download</Link>
+        )}
         {p.kind === "file" && (
           <a
             href={downloadUrl(

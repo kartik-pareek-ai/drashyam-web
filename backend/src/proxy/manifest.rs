@@ -6,7 +6,13 @@
 //! stored headers (CloudFront cookies, Referer, User-Agent) on each segment
 //! request.
 
+use crate::state::ProxySession;
 use url::Url;
+
+pub struct ManifestProxy<'a> {
+    pub path: &'a str,
+    pub session: &'a ProxySession,
+}
 
 /// Percent-encode an upstream URL for use as the `u` query parameter.
 /// Encoding the whole value keeps `&`, `=`, quotes etc. safe inside both
@@ -26,36 +32,30 @@ fn is_dash_token(inner: &str) -> bool {
         && fmt.is_none_or(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
-fn wrap_url(proxy_base: &str, upstream: &str) -> String {
-    let mut tokens: Vec<&str> = Vec::new();
-    let mut masked = String::with_capacity(upstream.len());
+fn wrap_url(proxy_base: &ManifestProxy, upstream: &str) -> String {
+    if let Ok(url) = Url::parse(upstream) {
+        proxy_base.session.register_reference(&url);
+    }
+    let mut encoded = format!("{}?u=", proxy_base.path);
     let mut rest = upstream;
+    let append = |out: &mut String, text: &str| {
+        out.extend(url::form_urlencoded::byte_serialize(text.as_bytes()));
+    };
     while let Some(start) = rest.find('$') {
-        masked.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        match after.find('$') {
-            Some(end) if is_dash_token(&after[..end]) => {
-                let token_len = end + 2; // both '$' chars
-                tokens.push(&rest[start..start + token_len]);
-                masked.push_str(&format!("DRASHYMPLTOKEN{}END", tokens.len() - 1));
-                rest = &rest[start + token_len..];
-            }
-            _ => {
-                // Not a template token — emit the '$' literally and keep scanning.
-                masked.push('$');
-                rest = after;
+        append(&mut encoded, &rest[..start]);
+        rest = &rest[start..];
+        if let Some(end) = rest[1..].find('$') {
+            if is_dash_token(&rest[1..end + 1]) {
+                encoded.push_str(&rest[..end + 2]);
+                rest = &rest[end + 2..];
+                continue;
             }
         }
+        encoded.push_str("%24");
+        rest = &rest[1..];
     }
-    masked.push_str(rest);
-
-    let mut encoded = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("u", &masked)
-        .finish();
-    for (i, token) in tokens.iter().enumerate() {
-        encoded = encoded.replace(&format!("DRASHYMPLTOKEN{i}END"), token);
-    }
-    format!("{proxy_base}?{encoded}")
+    append(&mut encoded, rest);
+    encoded
 }
 
 /// Decode the five predefined XML entities. MPD attribute values escape `&` as
@@ -75,7 +75,7 @@ fn xml_unescape(input: &str) -> String {
 
 /// Resolve `reference` against `base` and wrap it for the proxy.
 /// Returns `None` when the reference should be left untouched.
-fn wrap_reference(reference: &str, base: &Url, proxy_base: &str) -> Option<String> {
+fn wrap_reference(reference: &str, base: &Url, proxy_base: &ManifestProxy) -> Option<String> {
     let trimmed = reference.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("data:") {
         return None;
@@ -130,7 +130,7 @@ fn in_xmlns_attr(fragment: &str, pos: usize) -> bool {
 /// Rewrite URLs inside one tag's interior (element name + attributes),
 /// resolving attribute references against `effective` — the BaseURL scope
 /// the element lives in.
-fn rewrite_tag_inner(inner: &str, effective: &Url, proxy_base: &str) -> String {
+fn rewrite_tag_inner(inner: &str, effective: &Url, proxy_base: &ManifestProxy) -> String {
     const ATTRS: [&str; 3] = ["media", "initialization", "sourceURL"];
     let mut out = String::with_capacity(inner.len() + 256);
     let mut rest = inner;
@@ -158,7 +158,10 @@ fn rewrite_tag_inner(inner: &str, effective: &Url, proxy_base: &str) -> String {
                 let tail = &rest[pos..];
                 let end = tail
                     .find(|c: char| {
-                        matches!(c, '"' | '\'' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | ')' | ']' | '}')
+                        matches!(
+                            c,
+                            '"' | '\'' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | ')' | ']' | '}'
+                        )
                     })
                     .unwrap_or(tail.len());
                 let url_text = &tail[..end];
@@ -196,10 +199,10 @@ fn rewrite_tag_inner(inner: &str, effective: &Url, proxy_base: &str) -> String {
 /// - `media=`, `initialization=`, `sourceURL=` and other URL attributes
 /// - `<BaseURL>` elements, including nesting (child BaseURLs resolve against
 ///   the inherited effective base and update it for following siblings)
-pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
+pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &ManifestProxy) -> Option<String> {
     let base = match Url::parse(manifest_url) {
         Ok(u) => u,
-        Err(_) => return text.to_string(),
+        Err(_) => return None,
     };
     let mut out = String::with_capacity(text.len() + 1024);
     let mut rest = text;
@@ -207,12 +210,16 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
     let mut stack: Vec<Url> = vec![base.clone()];
 
     loop {
+        if out.len() > 8 * 1024 * 1024 || stack.len() > 64 || stack.last()?.as_str().len() > 8192 {
+            return None;
+        }
         // Earliest of: absolute URL in text, or a tag boundary.
+        let tag_pos = rest.find('<');
+        let before_tag = &rest[..tag_pos.unwrap_or(rest.len())];
         let http_pos = ["http://", "https://"]
             .iter()
-            .filter_map(|needle| rest.find(needle))
+            .filter_map(|needle| before_tag.find(needle))
             .min();
-        let tag_pos = rest.find('<');
         let earliest: Option<(usize, u8)> = match (http_pos, tag_pos) {
             (Some(h), Some(t)) => Some(if h < t { (h, 0) } else { (t, 1) }),
             (Some(h), None) => Some((h, 0)),
@@ -230,7 +237,10 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
                 let tail = &rest[pos..];
                 let end = tail
                     .find(|c: char| {
-                        matches!(c, '"' | '\'' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | ')' | ']' | '}')
+                        matches!(
+                            c,
+                            '"' | '\'' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | ')' | ']' | '}'
+                        )
                     })
                     .unwrap_or(tail.len());
                 let url_text = &tail[..end];
@@ -268,12 +278,15 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
                     continue;
                 }
                 // Start tag.
-                let gt = rest.find('>').map(|i| i + 1).unwrap_or(rest.len());
+                let Some(gt) = rest.find('>').map(|i| i + 1) else {
+                    break;
+                };
+                if gt > 16384 {
+                    return None;
+                }
                 let tag = &rest[..gt];
                 rest = &rest[gt..];
-                let self_closing = tag[..tag.len().saturating_sub(1)]
-                    .trim_end()
-                    .ends_with('/');
+                let self_closing = tag[..tag.len().saturating_sub(1)].trim_end().ends_with('/');
                 let qname_end = tag[1..]
                     .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
                     .map(|i| i + 1)
@@ -290,8 +303,7 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
                         Some(end) => {
                             let inner = &rest[..end];
                             let trimmed = inner.trim();
-                            let effective =
-                                stack.last().cloned().unwrap_or_else(|| base.clone());
+                            let effective = stack.last().cloned().unwrap_or_else(|| base.clone());
                             let resolved = if trimmed.is_empty()
                                 || trimmed.starts_with('#')
                                 || trimmed.starts_with("data:")
@@ -304,18 +316,11 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
                                 {
                                     Url::parse(&real).ok()
                                 } else if let Some(proto) = real.strip_prefix("//") {
-                                    Url::parse(&format!(
-                                        "{}://{}",
-                                        effective.scheme(),
-                                        proto
-                                    ))
-                                    .ok()
+                                    Url::parse(&format!("{}://{}", effective.scheme(), proto)).ok()
                                 } else {
                                     effective.join(&real).ok()
                                 };
-                                parsed.filter(|u| {
-                                    u.scheme() == "http" || u.scheme() == "https"
-                                })
+                                parsed.filter(|u| u.scheme() == "http" || u.scheme() == "https")
                             };
                             match resolved {
                                 Some(abs) => {
@@ -353,17 +358,20 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    (out.len() <= 8 * 1024 * 1024).then_some(out)
 }
 
 /// Rewrite an HLS playlist (.m3u8 / master or media playlist).
-pub fn rewrite_m3u8(text: &str, playlist_url: &str, proxy_base: &str) -> String {
+pub fn rewrite_m3u8(text: &str, playlist_url: &str, proxy_base: &ManifestProxy) -> Option<String> {
     let base = match Url::parse(playlist_url) {
         Ok(u) => u,
-        Err(_) => return text.to_string(),
+        Err(_) => return None,
     };
     let mut out = String::with_capacity(text.len() + 1024);
     for line in text.lines() {
+        if out.len() > 8 * 1024 * 1024 || line.len() > 16384 {
+            return None;
+        }
         let trimmed = line.trim_end();
         if trimmed.starts_with('#') {
             // Rewrite URI="..." attributes inside tags like
@@ -383,10 +391,10 @@ pub fn rewrite_m3u8(text: &str, playlist_url: &str, proxy_base: &str) -> String 
         }
         out.push('\n');
     }
-    out
+    (out.len() <= 8 * 1024 * 1024).then_some(out)
 }
 
-fn rewrite_tag_uris(tag: &str, base: &Url, proxy_base: &str) -> String {
+fn rewrite_tag_uris(tag: &str, base: &Url, proxy_base: &ManifestProxy) -> String {
     // Find URI="..." occurrences and rewrite each value.
     let mut result = String::with_capacity(tag.len() + 256);
     let mut rest = tag;
@@ -430,11 +438,22 @@ fn rewrite_tag_uris(tag: &str, base: &Url, proxy_base: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn session() -> ProxySession {
+        ProxySession::new("https://origin.example.com/index".into(), vec![])
+    }
 
     #[test]
     fn wraps_absolute_mpd_urls() {
         let mpd = r#"<MPD><Period><AdaptationSet><Representation><BaseURL>https://cdn.example.com/dash/x/</BaseURL></Representation></AdaptationSet></Period></MPD>"#;
-        let out = rewrite_mpd(mpd, "https://cdn.example.com/dash/x/index.mpd", "/api/proxy/s1");
+        let out = rewrite_mpd(
+            mpd,
+            "https://cdn.example.com/dash/x/index.mpd",
+            &ManifestProxy {
+                path: "/api/proxy/s1",
+                session: &session(),
+            },
+        )
+        .unwrap();
         assert!(out.contains("/api/proxy/s1?u="), "{out}");
         assert!(out.contains("cdn.example.com"), "{out}");
     }
@@ -445,12 +464,19 @@ mod tests {
         let out = rewrite_mpd(
             mpd,
             "https://cdn.example.com/dash/x/index.mpd",
-            "/api/proxy/s1",
-        );
+            &ManifestProxy {
+                path: "/api/proxy/s1",
+                session: &session(),
+            },
+        )
+        .unwrap();
         assert!(out.contains("media=\"/api/proxy/s1?u="), "{out}");
         assert!(out.contains("initialization=\"/api/proxy/s1?u="), "{out}");
         assert!(out.contains("cdn.example.com%2Fdash%2Fx%2Fvideo"), "{out}");
-        assert!(out.contains("$Number$"), "template token must survive encoding: {out}");
+        assert!(
+            out.contains("$Number$"),
+            "template token must survive encoding: {out}"
+        );
     }
 
     #[test]
@@ -464,22 +490,41 @@ mod tests {
         let out = rewrite_mpd(
             mpd,
             "https://origin.example.com/catalog/index.mpd",
-            "/api/proxy/s1",
-        );
+            &ManifestProxy {
+                path: "/api/proxy/s1",
+                session: &session(),
+            },
+        )
+        .unwrap();
         // Inner BaseURL must resolve against the Period BaseURL, not the MPD.
         assert!(out.contains("cdn.example.com%2Fmedia%2Fvideo"), "{out}");
         assert!(!out.contains("catalog%2Fvideo"), "{out}");
         // Segment references resolve against the effective BaseURL too.
-        assert!(out.contains("cdn.example.com%2Fmedia%2Fvideo%2F$Number$.m4s"), "{out}");
+        assert!(
+            out.contains("cdn.example.com%2Fmedia%2Fvideo%2F$Number$.m4s"),
+            "{out}"
+        );
         assert!(!out.contains("catalog%2F$Number$"), "{out}");
     }
 
     #[test]
     fn rewrites_m3u8_lines_and_key_uri() {
         let pl = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\nchunk0.ts\nhttps://cdn.example.com/chunk1.ts\n";
-        let out = rewrite_m3u8(pl, "https://cdn.example.com/live/index.m3u8", "/api/proxy/s2");
+        let out = rewrite_m3u8(
+            pl,
+            "https://cdn.example.com/live/index.m3u8",
+            &ManifestProxy {
+                path: "/api/proxy/s2",
+                session: &session(),
+            },
+        )
+        .unwrap();
         assert!(out.contains("/api/proxy/s2?u="), "{out}");
         assert!(!out.lines().any(|l| l.trim() == "chunk0.ts"), "{out}");
-        assert!(out.contains("cdn.example.com%2Fchunk1.ts") || out.contains("cdn.example.com/live/chunk0"), "{out}");
+        assert!(
+            out.contains("cdn.example.com%2Fchunk1.ts")
+                || out.contains("cdn.example.com/live/chunk0"),
+            "{out}"
+        );
     }
 }

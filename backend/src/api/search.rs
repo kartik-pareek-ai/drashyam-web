@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::api::{parse_provider, provider_error};
+use crate::api::{parse_provider, provider_unavailable};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -37,7 +37,7 @@ pub async fn search(
         .await
     {
         Ok(items) => Json(items).into_response(),
-        Err(err) => provider_error(err),
+        Err(_) => provider_unavailable(),
     }
 }
 
@@ -53,10 +53,6 @@ pub async fn suggest(
 ) -> Response {
     match state.service.suggest(&query.q).await {
         Ok(suggestions) => Json(suggestions).into_response(),
-        Err(err) => (
-            axum::http::StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(_) => crate::api::provider_unavailable(),
     }
 }

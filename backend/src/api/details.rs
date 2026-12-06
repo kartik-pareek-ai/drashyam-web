@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::api::{parse_provider, provider_error};
+use crate::api::{parse_provider, provider_unavailable};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -25,9 +25,12 @@ pub async fn details(
         Ok(p) => p,
         Err(resp) => return resp,
     };
+    if !super::valid_subject(provider, &query.id) {
+        return axum::http::StatusCode::BAD_REQUEST.into_response();
+    }
     match state.service.details_typed(provider, &query.id).await {
         Ok(details) => Json(details).into_response(),
-        Err(err) => provider_error(err),
+        Err(_) => provider_unavailable(),
     }
 }
 
@@ -58,11 +61,7 @@ pub async fn homepage(
             "metrics": metrics,
         }))
         .into_response(),
-        Err(err) => (
-            axum::http::StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(_) => crate::api::provider_unavailable(),
     }
 }
 
@@ -78,10 +77,6 @@ pub async fn resolutions(
 ) -> Response {
     match state.service.fetch_collection_resolutions(&query.id).await {
         Ok(resolutions) => Json(resolutions).into_response(),
-        Err(err) => (
-            axum::http::StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(_) => crate::api::provider_unavailable(),
     }
 }

@@ -58,8 +58,12 @@ impl RateLimiter {
 
 /// Traffic class + per-minute limit. Proxy traffic gets a larger budget
 /// because DASH/HLS playback legitimately issues many segment requests.
-fn class_and_limit(path: &str) -> (u8, u32) {
+fn class_and_limit(path: &str, query: Option<&str>) -> (u8, u32) {
     if path.starts_with("/api/proxy/") {
+        if query.is_some_and(|q| url::form_urlencoded::parse(q.as_bytes()).any(|(k, _)| k == "dl"))
+        {
+            return (3, 12);
+        }
         (1, 1200)
     } else if path.starts_with("/api/") {
         (2, 240)
@@ -134,7 +138,7 @@ pub async fn rate_limit(
     next: Next,
 ) -> Response<Body> {
     let ip = client_ip(req.headers(), addr.ip());
-    let (class, limit) = class_and_limit(req.uri().path());
+    let (class, limit) = class_and_limit(req.uri().path(), req.uri().query());
     if !limiter.allow(ip, class, limit) {
         let mut res = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
         res.headers_mut()
@@ -146,9 +150,19 @@ pub async fn rate_limit(
 
 /// Baseline hardening headers on every response.
 pub async fn security_headers(req: Request<Body>, next: Next) -> Response<Body> {
+    let proxy = req.uri().path().starts_with("/api/proxy/");
     let mut res = next.run(req).await;
+    if proxy {
+        res.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+    }
     let headers = res.headers_mut();
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::REFERRER_POLICY,
