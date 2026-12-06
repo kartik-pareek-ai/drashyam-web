@@ -1,0 +1,168 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use drashyam::favorites::FavoritesManager;
+use drashyam::history::HistoryManager;
+use drashyam::service::MovieBoxService;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamKind {
+    File,
+    Dash,
+    Hls,
+}
+
+impl StreamKind {
+    pub fn detect(url: &str) -> Self {
+        let clean = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+        if clean.ends_with(".mpd") || clean.contains("/dash/") {
+            Self::Dash
+        } else if clean.ends_with(".m3u8") || clean.contains(".m3u8?") {
+            Self::Hls
+        } else {
+            Self::File
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxySession {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub kind: StreamKind,
+    pub created: Instant,
+}
+
+impl ProxySession {
+    pub fn new(url: String, headers: Vec<(String, String)>) -> Self {
+        let kind = StreamKind::detect(&url);
+        Self {
+            url,
+            headers,
+            kind,
+            created: Instant::now(),
+        }
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.created.elapsed().as_secs() > 6 * 3600
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus {
+    Queued,
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DownloadJob {
+    pub id: String,
+    pub filename: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub bytes_per_second: f64,
+    pub status: DownloadStatus,
+    pub error: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub service: Arc<MovieBoxService>,
+    /// Client that never follows redirects automatically — the proxy validates
+    /// each hop itself so a public URL cannot bounce the server into an
+    /// internal address.
+    pub http_stream: reqwest::Client,
+    /// HTTP clients pinned to SSRF-validated addresses, keyed by domain, so a
+    /// DNS rebind between the safety check and connect cannot reach internal
+    /// IPs. Bounded — cleared wholesale when full.
+    pub pinned: Arc<Mutex<HashMap<String, reqwest::Client>>>,
+    pub sessions: Arc<Mutex<HashMap<String, ProxySession>>>,
+    pub history: Arc<Mutex<HistoryManager>>,
+    pub favorites: Arc<Mutex<FavoritesManager>>,
+    pub downloads: Arc<Mutex<HashMap<String, DownloadJob>>>,
+    pub download_cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    pub bind_addr: String,
+}
+
+impl AppState {
+    pub fn new(bind_addr: String) -> Self {
+        // No total deadline: media bodies legitimately stream for minutes.
+        // Bound connection setup and per-read stalls instead.
+        let http_stream = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(120))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
+            // Fail closed: reqwest's default client follows redirects and
+            // honours env proxies — neither is acceptable here.
+            .build()
+            .expect("failed to build stream HTTP client");
+        Self {
+            service: Arc::new(MovieBoxService::new()),
+            http_stream,
+            pinned: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            history: Arc::new(Mutex::new(HistoryManager::new())),
+            favorites: Arc::new(Mutex::new(FavoritesManager::new())),
+            downloads: Arc::new(Mutex::new(HashMap::new())),
+            download_cancels: Arc::new(Mutex::new(HashMap::new())),
+            bind_addr,
+        }
+    }
+
+    /// Client whose DNS for `domain` is pinned to the already-validated
+    /// `addrs` (see `ssrf::public_addrs`).
+    pub fn pinned_client(&self, domain: &str, addrs: &[SocketAddr]) -> reqwest::Client {
+        if let Some(client) = self.pinned.lock().unwrap().get(domain) {
+            return client.clone();
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(120))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
+            // Never route through env-configured proxies: the SSRF-checked,
+            // DNS-pinned address must be the one actually connected to.
+            .no_proxy()
+            .resolve_to_addrs(domain, addrs)
+            // A trailing-dot hostname (example.com.) bypasses the override
+            // registered for example.com — pin both spellings.
+            .resolve_to_addrs(&format!("{domain}."), addrs)
+            .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
+            // Fail closed: an unpinned fallback would defeat the SSRF check.
+            .build()
+            .expect("failed to build pinned HTTP client");
+        let mut map = self.pinned.lock().unwrap();
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(domain.to_string(), client.clone());
+        client
+    }
+
+    pub fn create_session(&self, url: String, headers: Vec<(String, String)>) -> String {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, s| !s.is_expired());
+        sessions.insert(id.clone(), ProxySession::new(url, headers));
+        id
+    }
+
+    pub fn get_session(&self, id: &str) -> Option<ProxySession> {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, s| !s.is_expired());
+        sessions.get(id).cloned()
+    }
+}
