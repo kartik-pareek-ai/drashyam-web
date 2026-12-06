@@ -27,8 +27,16 @@ function SearchPageInner() {
 
   const runSearch = useCallback(
     (query: string, prov: ProviderKind, p: number, append: boolean) => {
-      if (!query.trim()) return;
       const seq = ++requestSeq.current;
+      if (!query.trim()) {
+        // Invalidate any in-flight request and clear stale results.
+        setItems([]);
+        setPage(1);
+        setExhausted(false);
+        setLoading(false);
+        setError(null);
+        return;
+      }
       setLoading(true);
       setError(null);
       search(query, prov, p)

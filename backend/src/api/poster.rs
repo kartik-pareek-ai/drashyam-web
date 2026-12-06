@@ -18,6 +18,9 @@ pub struct PosterQuery {
 }
 
 const MAX_POSTER_BYTES: usize = 8 * 1024 * 1024;
+/// Whole-fetch deadline (connect + redirects + body) so a trickling upstream
+/// cannot hold a request open indefinitely.
+const POSTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn sniff_image_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -87,8 +90,10 @@ pub async fn poster(
     if public_addrs(&query.url).await.is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(bytes) = fetch_image(&state, &query.url).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let bytes = match tokio::time::timeout(POSTER_TIMEOUT, fetch_image(&state, &query.url)).await
+    {
+        Ok(Some(b)) => b,
+        _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let mime = sniff_image_mime(&bytes);
     (

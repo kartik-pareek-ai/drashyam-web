@@ -44,15 +44,58 @@ pub fn build_headers(
         .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
         .and_then(|(_, value)| origin(value));
     let same_origin = target_origin.is_some() && target_origin == referer_origin;
+    // Cleartext targets never receive credentials, even on a same-origin
+    // match (an HTTPS->HTTP redirect must not leak cookies).
+    let insecure = target_origin.as_deref().is_some_and(|o| o.starts_with("http://"));
 
     stored
         .iter()
         .filter(|(name, _)| {
-            !is_hop_by_hop(name)
-                && (same_origin
-                    || name.eq_ignore_ascii_case("user-agent")
-                    || name.eq_ignore_ascii_case("referer"))
+            if is_hop_by_hop(name) {
+                return false;
+            }
+            let lower = name.to_ascii_lowercase();
+            if insecure && (lower == "cookie" || lower == "authorization") {
+                return false;
+            }
+            same_origin
+                || lower == "user-agent"
+                || lower == "referer"
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(referer: &str) -> Vec<(String, String)> {
+        vec![
+            ("Referer".to_string(), referer.to_string()),
+            ("Cookie".to_string(), "session=abc".to_string()),
+            ("User-Agent".to_string(), "TestUA".to_string()),
+        ]
+    }
+
+    #[test]
+    fn keeps_credentials_for_https_same_origin() {
+        let out = build_headers(&stored("https://cdn.example.com/watch"), "https://cdn.example.com/seg.ts");
+        assert!(out.iter().any(|(n, _)| n.eq_ignore_ascii_case("cookie")), "{out:?}");
+    }
+
+    #[test]
+    fn strips_credentials_for_cleartext_targets() {
+        // Same host over http: origin matches, but credentials must not leak.
+        let out = build_headers(&stored("http://cdn.example.com/watch"), "http://cdn.example.com/seg.ts");
+        assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case("cookie")), "{out:?}");
+        assert!(out.iter().any(|(n, _)| n.eq_ignore_ascii_case("user-agent")), "{out:?}");
+    }
+
+    #[test]
+    fn scheme_mismatch_drops_credentials() {
+        // https referer vs http target: different origins AND cleartext.
+        let out = build_headers(&stored("https://cdn.example.com/watch"), "http://cdn.example.com/seg.ts");
+        assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case("cookie")), "{out:?}");
+    }
 }

@@ -304,12 +304,17 @@ pub async fn proxy_handler(
         "text/javascript",
         "application/javascript",
     ];
-    if ACTIVE_TYPES.iter().any(|t| served_ct.starts_with(t)) {
+    if ACTIVE_TYPES.iter().any(|t| served_ct.starts_with(t)) || served_ct.ends_with("+xml") {
         resp_headers.insert(
             header::CONTENT_TYPE,
             header::HeaderValue::from_static("application/octet-stream"),
         );
     }
+    // Extra containment if a browser ever renders the response directly.
+    resp_headers.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        header::HeaderValue::from_static("sandbox"),
+    );
     response
 }
 

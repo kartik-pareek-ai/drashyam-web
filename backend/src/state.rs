@@ -103,6 +103,7 @@ impl AppState {
             .read_timeout(std::time::Duration::from_secs(120))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
             .build()
             .unwrap_or_default();
@@ -130,7 +131,13 @@ impl AppState {
             .read_timeout(std::time::Duration::from_secs(120))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .redirect(reqwest::redirect::Policy::none())
+            // Never route through env-configured proxies: the SSRF-checked,
+            // DNS-pinned address must be the one actually connected to.
+            .no_proxy()
             .resolve_to_addrs(domain, addrs)
+            // A trailing-dot hostname (example.com.) bypasses the override
+            // registered for example.com — pin both spellings.
+            .resolve_to_addrs(&format!("{domain}."), addrs)
             .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
             .build()
             .unwrap_or_else(|_| self.http_stream.clone());

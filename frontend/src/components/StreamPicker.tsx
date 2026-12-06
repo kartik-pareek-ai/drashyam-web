@@ -37,18 +37,9 @@ export function StreamPicker({
   // releases of a different subject/episode the user switched to.
   const latestParams = useRef({ subjectId, provider, season, episode });
   latestParams.current = { subjectId, provider, season, episode };
-
-  function sameParams(
-    a: { subjectId: string; provider: ProviderKind; season: number; episode: number },
-    b: { subjectId: string; provider: ProviderKind; season: number; episode: number },
-  ) {
-    return (
-      a.subjectId === b.subjectId &&
-      a.provider === b.provider &&
-      a.season === b.season &&
-      a.episode === b.episode
-    );
-  }
+  // Generation counter: increments on every context change AND every manual
+  // refresh, so an A->B->A switch can never resurrect a stale request.
+  const requestSeq = useRef(0);
 
   const siblingIds = useMemo(
     () => details.dubs.map((d) => d.subject_id).filter(Boolean),
@@ -58,6 +49,8 @@ export function StreamPicker({
   // Fetch streams whenever subject/season/episode changes.
   useEffect(() => {
     let cancelled = false;
+    const seq = ++requestSeq.current;
+    const current = () => !cancelled && seq === requestSeq.current;
     setLoading(true);
     setError(null);
     setSelected(null);
@@ -65,15 +58,15 @@ export function StreamPicker({
     setSubIndex(0);
     streams(subjectId, provider, season, episode)
       .then((list) => {
-        if (cancelled) return;
+        if (!current()) return;
         setReleases(list);
         if (list.length > 0) setSelected(list[0]);
       })
       .catch((e) => {
-        if (!cancelled) setError(e?.message ?? "Failed to load streams");
+        if (current()) setError(e?.message ?? "Failed to load streams");
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (current()) setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -151,15 +144,17 @@ export function StreamPicker({
           type="button"
           onClick={() => {
             const req = { ...latestParams.current };
+            const seq = ++requestSeq.current;
+            const current = () => seq === requestSeq.current;
             setLoading(true);
             streams(req.subjectId, req.provider, req.season, req.episode)
               .then((list) => {
-                if (!sameParams(latestParams.current, req)) return;
+                if (!current()) return;
                 setReleases(list);
               })
               .catch(() => {})
               .finally(() => {
-                if (sameParams(latestParams.current, req)) setLoading(false);
+                if (current()) setLoading(false);
               });
           }}
           className="icon-btn"
