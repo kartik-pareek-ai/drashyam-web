@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
@@ -69,15 +69,47 @@ fn class_and_limit(path: &str) -> (u8, u32) {
     }
 }
 
-/// Per-IP fixed-window limiter keyed on the TCP peer address.
+static TRUST_PROXY: OnceLock<bool> = OnceLock::new();
+
+fn trust_proxy() -> bool {
+    *TRUST_PROXY.get_or_init(|| {
+        std::env::var("DRASHYAM_TRUST_PROXY")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    })
+}
+
+fn client_ip(headers: &axum::http::HeaderMap, peer: IpAddr) -> IpAddr {
+    let proxied = match peer {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    };
+    if trust_proxy() && proxied {
+        let xff = header::HeaderName::from_static("x-forwarded-for");
+        if let Some(xff) = headers.get(xff).and_then(|v| v.to_str().ok()) {
+            if let Some(ip) = xff
+                .rsplit(',')
+                .next()
+                .map(str::trim)
+                .and_then(|s| s.parse::<IpAddr>().ok())
+            {
+                return ip;
+            }
+        }
+    }
+    peer
+}
+
+/// Per-IP fixed-window limiter keyed on the client address.
 pub async fn rate_limit(
     State(limiter): State<RateLimiter>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     req: Request<Body>,
     next: Next,
 ) -> Response<Body> {
+    let ip = client_ip(req.headers(), addr.ip());
     let (class, limit) = class_and_limit(req.uri().path());
-    if !limiter.allow(addr.ip(), class, limit) {
+    if !limiter.allow(ip, class, limit) {
         let mut res = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
         res.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
