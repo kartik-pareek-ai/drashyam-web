@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Heart, X } from "lucide-react";
-import { favorites, removeFavorite } from "@/lib/api";
+import { getFavorites, removeFavoriteLocal } from "@/lib/favorites";
 import type { FavoriteItem } from "@/lib/types";
 import { MovieCardSkeleton } from "@/components/MovieCard";
 import { MovieCard } from "@/components/MovieCard";
@@ -27,32 +27,22 @@ export default function FavoritesPage() {
   const [items, setItems] = useState<FavoriteItem[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const refresh = useCallback(() => {
-    favorites()
-      .then(setItems)
-      .catch(() => {})
-      .finally(() => setLoading(false));
+  useEffect(() => {
+    setItems(getFavorites());
+    setLoading(false);
   }, []);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  async function remove(item: FavoriteItem) {
-    await removeFavorite({
-      provider: item.provider,
-      subject_id: item.subject_id,
-      title: item.title,
-      stype: item.stype,
-      release_year: item.release_year,
-    }).catch(() => {});
-    refresh();
+  function remove(item: FavoriteItem) {
+    removeFavoriteLocal(item.provider, item.subject_id);
+    setItems(getFavorites());
   }
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-36 sm:px-6">
       <h1 className="text-2xl font-bold tracking-tight">Favorites</h1>
-      <p className="mt-1 text-[14px] text-fog">Saved titles, newest first.</p>
+      <p className="mt-1 text-[14px] text-fog">
+        Saved titles, newest first — stored in this browser only.
+      </p>
 
       <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
         {loading &&

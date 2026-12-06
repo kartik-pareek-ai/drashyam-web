@@ -3,8 +3,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use drashyam::favorites::FavoritesManager;
-use drashyam::history::HistoryManager;
 use drashyam::service::MovieBoxService;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -87,8 +85,6 @@ pub struct AppState {
     /// IPs. Bounded — cleared wholesale when full.
     pub pinned: Arc<Mutex<HashMap<String, reqwest::Client>>>,
     pub sessions: Arc<Mutex<HashMap<String, ProxySession>>>,
-    pub history: Arc<Mutex<HistoryManager>>,
-    pub favorites: Arc<Mutex<FavoritesManager>>,
     pub downloads: Arc<Mutex<HashMap<String, DownloadJob>>>,
     pub download_cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     pub bind_addr: String,
@@ -114,8 +110,6 @@ impl AppState {
             http_stream,
             pinned: Arc::new(Mutex::new(HashMap::new())),
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            history: Arc::new(Mutex::new(HistoryManager::new())),
-            favorites: Arc::new(Mutex::new(FavoritesManager::new())),
             downloads: Arc::new(Mutex::new(HashMap::new())),
             download_cancels: Arc::new(Mutex::new(HashMap::new())),
             bind_addr,

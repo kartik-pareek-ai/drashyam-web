@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Popcorn } from "lucide-react";
-import { homepage, favorites } from "@/lib/api";
+import { homepage } from "@/lib/api";
 import { getHistory } from "@/lib/history";
+import { getFavorites } from "@/lib/favorites";
 import type { CatalogItem, FavoriteItem, WatchHistoryItem } from "@/lib/types";
 import { Hero } from "@/components/Hero";
 import { Shelf } from "@/components/Shelf";
@@ -50,20 +51,18 @@ export default function HomePage() {
         .slice(0, 12)
         .map(historyToCatalog),
     );
-    Promise.allSettled([homepage("2", 1), favorites()]).then(
-      ([homeRes, favRes]) => {
+    setFavs(getFavorites().slice(0, 12).map(favoriteToCatalog));
+    homepage("2", 1)
+      .then((res) => {
         if (cancelled) return;
-        if (homeRes.status === "fulfilled") {
-          setDiscover(homeRes.value.items);
-        } else {
-          setError("Could not reach the DRASHYAM backend. Is it running on :8080?");
-        }
-        if (favRes.status === "fulfilled") {
-          setFavs(favRes.value.slice(0, 12).map(favoriteToCatalog));
-        }
+        setDiscover(res.items);
         setLoading(false);
-      },
-    );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError("Could not reach the DRASHYAM backend. Is it running on :8080?");
+        setLoading(false);
+      });
     return () => {
       cancelled = true;
     };

@@ -82,19 +82,6 @@ async fn main() {
         .route("/api/poster", get(api::poster::poster))
         .route("/api/proxy/{session}", get(proxy::handler::proxy_handler))
         .route(
-            "/api/history",
-            get(api::history::list).delete(api::history::clear),
-        )
-        .route(
-            "/api/history/progress",
-            post(api::history::progress).get(api::history::lookup),
-        )
-        .route("/api/history/watched", post(api::history::mark_watched))
-        .route("/api/history/remove", delete(api::history::remove))
-        .route("/api/favorites", get(api::favorites::list))
-        .route("/api/favorites/toggle", post(api::favorites::toggle))
-        .route("/api/favorites/remove", delete(api::favorites::remove))
-        .route(
             "/api/downloads",
             get(api::downloads::list).post(api::downloads::create),
         )

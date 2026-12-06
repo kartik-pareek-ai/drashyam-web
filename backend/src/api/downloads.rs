@@ -62,20 +62,31 @@ pub async fn create(
     }
 
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let stem = drashyam::download::safe_file_stem(
-        body.filename
-            .as_deref()
-            .unwrap_or_else(|| session.url.rsplit('/').next().unwrap_or("video")),
-    );
-    let ext = session
-        .url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .rsplit('.')
-        .next()
-        .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or("mp4");
+    let raw_name = body
+        .filename
+        .clone()
+        .unwrap_or_else(|| session.url.rsplit('/').next().unwrap_or("video").to_string());
+    let dot = raw_name.rfind('.').filter(|&i| {
+        let ext = &raw_name[i + 1..];
+        !ext.is_empty() && ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    let (stem_src, name_ext) = match dot {
+        Some(i) => (&raw_name[..i], Some(raw_name[i + 1..].to_string())),
+        None => (raw_name.as_str(), None),
+    };
+    let stem = drashyam::download::safe_file_stem(stem_src);
+    let ext = name_ext.unwrap_or_else(|| {
+        session
+            .url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('.')
+            .next()
+            .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("mp4")
+            .to_string()
+    });
     let filename = format!("{stem}.{ext}");
 
     let dir = drashyam::service::resolve_download_dir(None);
@@ -239,10 +250,18 @@ pub async fn file(
     });
     let mut res = Response::new(Body::from_stream(stream));
     let headers = res.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static("application/octet-stream"),
-    );
+    let mime = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) {
+        Some(ext) if ext == "mp4" || ext == "m4v" => "video/mp4",
+        Some(ext) if ext == "mkv" => "video/x-matroska",
+        Some(ext) if ext == "webm" => "video/webm",
+        Some(ext) if ext == "ts" || ext == "m2ts" => "video/mp2t",
+        Some(ext) if ext == "mov" => "video/quicktime",
+        Some(ext) if ext == "avi" => "video/x-msvideo",
+        _ => "application/octet-stream",
+    };
+    if let Ok(v) = header::HeaderValue::from_str(mime) {
+        headers.insert(header::CONTENT_TYPE, v);
+    }
     if let Ok(v) = header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
         headers.insert(header::CONTENT_DISPOSITION, v);
     }
