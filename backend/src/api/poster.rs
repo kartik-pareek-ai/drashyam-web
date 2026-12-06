@@ -87,12 +87,19 @@ pub async fn poster(
     if !(query.url.starts_with("http://") || query.url.starts_with("https://")) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if public_addrs(&query.url).await.is_none() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let bytes = match tokio::time::timeout(POSTER_TIMEOUT, fetch_image(&state, &query.url)).await
-    {
-        Ok(Some(b)) => b,
+    // One deadline covers the safety check (incl. its DNS lookup), every
+    // redirect hop, and the body read — a trickling upstream cannot hold the
+    // request open.
+    let fetched = tokio::time::timeout(POSTER_TIMEOUT, async {
+        if public_addrs(&query.url).await.is_none() {
+            return Some(None);
+        }
+        Some(fetch_image(&state, &query.url).await)
+    })
+    .await;
+    let bytes = match fetched {
+        Ok(Some(Some(b))) => b,
+        Ok(Some(None)) => return StatusCode::FORBIDDEN.into_response(),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let mime = sniff_image_mime(&bytes);

@@ -117,3 +117,35 @@ pub async fn public_addrs(raw: &str) -> Option<(Option<String>, Vec<SocketAddr>)
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_private_and_metadata_literals() {
+        for bad in [
+            "http://127.0.0.1/x",
+            "http://10.0.0.5/x",
+            "http://192.168.1.1/x",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/x",
+            "http://[fd00::1]/x",
+            "http://localhost/x",
+            "http://user:pass@example.com/x",
+            "ftp://example.com/x",
+        ] {
+            assert!(public_addrs(bad).await.is_none(), "{bad} should be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_public_ip_literals() {
+        let (domain, addrs) = public_addrs("http://93.184.216.34/x")
+            .await
+            .expect("public literal should pass");
+        assert!(domain.is_none());
+        assert_eq!(addrs[0].ip().to_string(), "93.184.216.34");
+        assert_eq!(addrs[0].port(), 80);
+    }
+}

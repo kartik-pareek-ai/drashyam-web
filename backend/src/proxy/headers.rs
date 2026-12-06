@@ -55,12 +55,13 @@ pub fn build_headers(
                 return false;
             }
             let lower = name.to_ascii_lowercase();
-            if insecure && (lower == "cookie" || lower == "authorization") {
-                return false;
+            if insecure {
+                // Cleartext targets get only the innocuous headers — any
+                // stored credential (Cookie, Authorization, X-Api-Key, ...)
+                // must never cross the wire unencrypted.
+                return lower == "user-agent" || lower == "referer";
             }
-            same_origin
-                || lower == "user-agent"
-                || lower == "referer"
+            same_origin || lower == "user-agent" || lower == "referer"
         })
         .cloned()
         .collect()
@@ -74,6 +75,8 @@ mod tests {
         vec![
             ("Referer".to_string(), referer.to_string()),
             ("Cookie".to_string(), "session=abc".to_string()),
+            ("Authorization".to_string(), "Bearer tok".to_string()),
+            ("X-Api-Key".to_string(), "secret".to_string()),
             ("User-Agent".to_string(), "TestUA".to_string()),
         ]
     }
@@ -88,7 +91,9 @@ mod tests {
     fn strips_credentials_for_cleartext_targets() {
         // Same host over http: origin matches, but credentials must not leak.
         let out = build_headers(&stored("http://cdn.example.com/watch"), "http://cdn.example.com/seg.ts");
-        assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case("cookie")), "{out:?}");
+        for banned in ["cookie", "authorization", "x-api-key"] {
+            assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case(banned)), "{banned} leaked: {out:?}");
+        }
         assert!(out.iter().any(|(n, _)| n.eq_ignore_ascii_case("user-agent")), "{out:?}");
     }
 

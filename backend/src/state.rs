@@ -105,8 +105,10 @@ impl AppState {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
+            // Fail closed: reqwest's default client follows redirects and
+            // honours env proxies — neither is acceptable here.
             .build()
-            .unwrap_or_default();
+            .expect("failed to build stream HTTP client");
         Self {
             service: Arc::new(MovieBoxService::new()),
             http_stream,
@@ -139,8 +141,9 @@ impl AppState {
             // registered for example.com — pin both spellings.
             .resolve_to_addrs(&format!("{domain}."), addrs)
             .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
+            // Fail closed: an unpinned fallback would defeat the SSRF check.
             .build()
-            .unwrap_or_else(|_| self.http_stream.clone());
+            .expect("failed to build pinned HTTP client");
         let mut map = self.pinned.lock().unwrap();
         if map.len() >= 64 {
             map.clear();
