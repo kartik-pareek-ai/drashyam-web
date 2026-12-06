@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::proxy::headers::build_headers;
 use crate::proxy::manifest::{rewrite_m3u8, rewrite_mpd};
-use crate::ssrf::is_safe_url;
+use crate::ssrf::public_addrs;
 use crate::state::{AppState, StreamKind};
 
 #[derive(Debug, Deserialize)]
@@ -63,13 +63,19 @@ pub async fn proxy_handler(
     let mut current = target_url.clone();
     let mut upstream = None;
     for _hop in 0..=5 {
-        if !is_safe_url(&current).await {
+        let Some((domain, addrs)) = public_addrs(&current).await else {
             tracing::warn!("proxy blocked unsafe upstream: {current}");
             return error_response(StatusCode::FORBIDDEN, "upstream url not allowed");
-        }
+        };
+        // Pin DNS to the validated addresses so a rebind between check and
+        // connect cannot redirect us to an internal IP.
+        let client = match domain {
+            Some(d) => state.pinned_client(&d, &addrs),
+            None => state.http_stream.clone(),
+        };
 
         let upstream_headers = build_headers(&session.headers, &current);
-        let mut request = state.http_stream.get(&current);
+        let mut request = client.get(&current);
         for (name, value) in upstream_headers {
             request = request.header(name.as_str(), value.as_str());
         }

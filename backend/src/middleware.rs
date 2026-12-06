@@ -30,19 +30,20 @@ struct Bucket {
 
 #[derive(Clone, Default)]
 pub struct RateLimiter {
-    inner: Arc<Mutex<HashMap<IpAddr, Bucket>>>,
+    // Keyed by (ip, traffic class) so proxy and API budgets stay independent.
+    inner: Arc<Mutex<HashMap<(IpAddr, u8), Bucket>>>,
     hits: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl RateLimiter {
-    fn allow(&self, ip: IpAddr, limit: u32) -> bool {
+    fn allow(&self, ip: IpAddr, class: u8, limit: u32) -> bool {
         let mut map = self.inner.lock().unwrap();
         let n = self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if n % SWEEP_EVERY == 0 {
             let now = Instant::now();
             map.retain(|_, b| b.reset_at > now);
         }
-        let bucket = map.entry(ip).or_insert_with(|| Bucket {
+        let bucket = map.entry((ip, class)).or_insert_with(|| Bucket {
             count: 0,
             reset_at: Instant::now() + WINDOW,
         });
@@ -55,14 +56,16 @@ impl RateLimiter {
     }
 }
 
-fn limit_for(path: &str) -> u32 {
+/// Traffic class + per-minute limit. Proxy traffic gets a larger budget
+/// because DASH/HLS playback legitimately issues many segment requests.
+fn class_and_limit(path: &str) -> (u8, u32) {
     if path.starts_with("/api/proxy/") {
-        1200 // segment-heavy playback traffic
+        (1, 1200)
     } else if path.starts_with("/api/") {
-        240
+        (2, 240)
     } else {
         // Static frontend assets served by the fallback.
-        1200
+        (0, 1200)
     }
 }
 
@@ -73,8 +76,8 @@ pub async fn rate_limit(
     req: Request<Body>,
     next: Next,
 ) -> Response<Body> {
-    let limit = limit_for(req.uri().path());
-    if !limiter.allow(addr.ip(), limit) {
+    let (class, limit) = class_and_limit(req.uri().path());
+    if !limiter.allow(addr.ip(), class, limit) {
         let mut res = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
         res.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));

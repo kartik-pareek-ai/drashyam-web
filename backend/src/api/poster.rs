@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use url::Url;
 
-use crate::ssrf::is_safe_url;
+use crate::ssrf::public_addrs;
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -38,10 +38,13 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
 async fn fetch_image(state: &AppState, url: &str) -> Option<Vec<u8>> {
     let mut current = url.to_string();
     for _hop in 0..=3 {
-        if !is_safe_url(&current).await {
-            return None;
-        }
-        let resp = state.http_stream.get(&current).send().await.ok()?;
+        let (domain, addrs) = public_addrs(&current).await?;
+        // Pin DNS to the validated addresses (rebinding defence).
+        let client = match domain {
+            Some(d) => state.pinned_client(&d, &addrs),
+            None => state.http_stream.clone(),
+        };
+        let resp = client.get(&current).send().await.ok()?;
         if resp.status().is_redirection() {
             let location = resp
                 .headers()
@@ -81,7 +84,7 @@ pub async fn poster(
     if !(query.url.starts_with("http://") || query.url.starts_with("https://")) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if !is_safe_url(&query.url).await {
+    if public_addrs(&query.url).await.is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(bytes) = fetch_image(&state, &query.url).await else {

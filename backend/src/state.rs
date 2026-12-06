@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -81,6 +82,10 @@ pub struct AppState {
     /// each hop itself so a public URL cannot bounce the server into an
     /// internal address.
     pub http_stream: reqwest::Client,
+    /// HTTP clients pinned to SSRF-validated addresses, keyed by domain, so a
+    /// DNS rebind between the safety check and connect cannot reach internal
+    /// IPs. Bounded — cleared wholesale when full.
+    pub pinned: Arc<Mutex<HashMap<String, reqwest::Client>>>,
     pub sessions: Arc<Mutex<HashMap<String, ProxySession>>>,
     pub history: Arc<Mutex<HistoryManager>>,
     pub favorites: Arc<Mutex<FavoritesManager>>,
@@ -104,6 +109,7 @@ impl AppState {
         Self {
             service: Arc::new(MovieBoxService::new()),
             http_stream,
+            pinned: Arc::new(Mutex::new(HashMap::new())),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(HistoryManager::new())),
             favorites: Arc::new(Mutex::new(FavoritesManager::new())),
@@ -111,6 +117,29 @@ impl AppState {
             download_cancels: Arc::new(Mutex::new(HashMap::new())),
             bind_addr,
         }
+    }
+
+    /// Client whose DNS for `domain` is pinned to the already-validated
+    /// `addrs` (see `ssrf::public_addrs`).
+    pub fn pinned_client(&self, domain: &str, addrs: &[SocketAddr]) -> reqwest::Client {
+        if let Some(client) = self.pinned.lock().unwrap().get(domain) {
+            return client.clone();
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(120))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(domain, addrs)
+            .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
+            .build()
+            .unwrap_or_else(|_| self.http_stream.clone());
+        let mut map = self.pinned.lock().unwrap();
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(domain.to_string(), client.clone());
+        client
     }
 
     pub fn create_session(&self, url: String, headers: Vec<(String, String)>) -> String {

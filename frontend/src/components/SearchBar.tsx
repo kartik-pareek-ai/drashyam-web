@@ -76,8 +76,8 @@ export function SearchBar({ initial = "" }: { initial?: string }) {
 
       {open && suggestions.length > 0 && (
         <ul className="absolute z-30 mt-2 w-full overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/60">
-          {suggestions.map((s, i) => (
-            <li key={`${s}-${i}`}>
+          {suggestions.map((s) => (
+            <li key={s}>
               <button
                 type="button"
                 onClick={() => go(s)}

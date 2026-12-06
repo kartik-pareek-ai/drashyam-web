@@ -3,14 +3,17 @@
 //! The proxy and poster endpoints accept absolute URLs. Without checks an
 //! attacker could bounce requests off this server into the local network,
 //! cloud metadata endpoints (169.254.169.254) or internal services. Every
-//! outbound fetch of a caller-supplied URL must pass [`is_safe_url`] first:
-//! scheme allowlist, no embedded credentials, hostname allowlist for
-//! obviously-internal names, and a DNS resolution that rejects any private,
-//! loopback, link-local or reserved address.
+//! outbound fetch of a caller-supplied URL must go through
+//! [`public_addrs`]: scheme allowlist, no embedded credentials, hostname
+//! allowlist for obviously-internal names, and a DNS resolution that rejects
+//! any private, loopback, link-local or reserved address. The returned
+//! addresses are meant to be pinned into the HTTP client
+//! (`resolve_to_addrs`) so a DNS rebind between check and connect cannot
+//! smuggle the request to an internal IP.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
-use url::Url;
+use url::{Host, Url};
 
 /// Hostnames that must never be fetched, regardless of DNS answers.
 fn is_internal_hostname(host: &str) -> bool {
@@ -57,39 +60,60 @@ pub fn is_blocked_ip(ip: &IpAddr) -> bool {
     }
 }
 
-/// Validate that `raw` is an absolute http(s) URL pointing at a public host.
+/// Validate that `raw` is an absolute http(s) URL pointing at a public host
+/// and return the addresses the connection may use.
 ///
-/// Resolves the hostname and rejects the URL when *any* resolved address is
-/// blocked (defeats round-robin DNS tricks). DNS failures are treated as
-/// unsafe — better to refuse playback than to risk an internal fetch.
-pub async fn is_safe_url(raw: &str) -> bool {
-    let Ok(url) = Url::parse(raw) else {
-        return false;
-    };
+/// Returns `Some((domain, addrs))` where `domain` is `Some` for DNS names
+/// (to be pinned via `ClientBuilder::resolve_to_addrs`) and `None` for IP
+/// literals (no DNS involved, no rebinding possible). Rejects the URL when
+/// *any* resolved address is blocked (defeats round-robin DNS tricks). DNS
+/// failures are treated as unsafe — better to refuse playback than risk an
+/// internal fetch.
+pub async fn public_addrs(raw: &str) -> Option<(Option<String>, Vec<SocketAddr>)> {
+    let url = Url::parse(raw).ok()?;
     if url.scheme() != "http" && url.scheme() != "https" {
-        return false;
+        return None;
     }
     // Credentials in the URL are never legitimate for stream CDNs.
     if !url.username().is_empty() || url.password().is_some() {
-        return false;
+        return None;
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || is_internal_hostname(&host) {
-        return false;
-    }
+    let port = url.port_or_known_default()?;
 
-    // Literal IP — no DNS needed.
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return !is_blocked_ip(&ip);
+    match url.host()? {
+        // Literal IPs need no DNS lookup — and cannot rebind.
+        Host::Ipv4(ip) => {
+            if is_blocked_ip(&IpAddr::V4(ip)) {
+                return None;
+            }
+            Some((
+                None,
+                vec![SocketAddr::new(IpAddr::V4(ip), port)],
+            ))
+        }
+        Host::Ipv6(ip) => {
+            if is_blocked_ip(&IpAddr::V6(ip)) {
+                return None;
+            }
+            Some((
+                None,
+                vec![SocketAddr::new(IpAddr::V6(ip), port)],
+            ))
+        }
+        Host::Domain(domain) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            if domain.is_empty() || is_internal_hostname(&domain) {
+                return None;
+            }
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((domain.as_str(), port))
+                    .await
+                    .ok()?
+                    .collect();
+            if addrs.is_empty() || !addrs.iter().all(|sa| !is_blocked_ip(&sa.ip())) {
+                return None;
+            }
+            Some((Some(domain), addrs))
+        }
     }
-
-    let port = url.port_or_known_default().unwrap_or(443);
-    let addrs = match tokio::net::lookup_host((host.as_str(), port)).await {
-        Ok(iter) => iter.collect::<Vec<_>>(),
-        Err(_) => return false,
-    };
-    !addrs.is_empty() && addrs.iter().all(|sa| !is_blocked_ip(&sa.ip()))
 }
