@@ -135,7 +135,7 @@ function WatchInner() {
     : "/search";
 
   return (
-    <div className="mx-auto max-w-[1200px] px-4 pb-6 pt-28 sm:px-6">
+    <div className="mx-auto max-w-[1200px] px-4 pb-6 pt-36 sm:px-6">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Link
           href={backHref}
@@ -178,7 +178,7 @@ export default function WatchPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-[1200px] px-4 pb-6 pt-28 sm:px-6">
+        <div className="mx-auto max-w-[1200px] px-4 pb-6 pt-36 sm:px-6">
           <div className="skeleton aspect-video w-full rounded-xl" />
         </div>
       }

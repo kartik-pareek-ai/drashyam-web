@@ -38,7 +38,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               Drashyam
             </p>
             <p className="text-[12px] text-fog">
-              Designed by Kartik Pareek
+              Designed by{" "}
+              <span className="font-medium text-flame/80">Kartik Pareek</span>
             </p>
             <p className="mt-1 max-w-md text-[11px] leading-relaxed text-fog/70">
               Drashyam does not host, upload or store any content. All

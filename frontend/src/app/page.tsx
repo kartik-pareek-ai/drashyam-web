@@ -80,7 +80,7 @@ export default function HomePage() {
         <Hero item={featured} />
       ) : (
         <div className="relative overflow-hidden">
-          <div className="mx-auto flex min-h-[300px] max-w-[1400px] items-center px-4 pt-28 sm:px-6">
+          <div className="mx-auto flex min-h-[300px] max-w-[1400px] items-center px-4 pt-36 sm:px-6">
             <div className="max-w-xl">
               <h1 className="text-balance text-4xl font-bold leading-[1.05] tracking-tight sm:text-5xl">
                 Stream movies &amp; shows

@@ -64,7 +64,7 @@ function SearchPageInner() {
   }, [q, provider]);
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-28 sm:px-6">
+    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-36 sm:px-6">
       <SearchBar initial={q} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -131,7 +131,7 @@ export default function SearchPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-28 sm:px-6">
+        <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-36 sm:px-6">
           <div className="skeleton h-12 w-full max-w-2xl rounded-xl" />
         </div>
       }
