@@ -76,29 +76,6 @@ impl ProxySession {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadStatus {
-    Queued,
-    Downloading,
-    Paused,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DownloadJob {
-    pub id: String,
-    pub filename: String,
-    pub downloaded: u64,
-    pub total: Option<u64>,
-    pub bytes_per_second: f64,
-    pub status: DownloadStatus,
-    pub error: Option<String>,
-    pub path: Option<String>,
-}
-
 #[derive(Clone)]
 pub struct AppState {
     pub service: Arc<MovieBoxService>,
@@ -111,13 +88,10 @@ pub struct AppState {
     /// IPs. Bounded — cleared wholesale when full.
     pub pinned: Arc<Mutex<HashMap<String, reqwest::Client>>>,
     pub sessions: Arc<Mutex<HashMap<String, ProxySession>>>,
-    pub downloads: Arc<Mutex<HashMap<String, DownloadJob>>>,
-    pub download_cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
-    pub bind_addr: String,
 }
 
 impl AppState {
-    pub fn new(bind_addr: String) -> Self {
+    pub fn new() -> Self {
         // No total deadline: media bodies legitimately stream for minutes.
         // Bound connection setup and per-read stalls instead.
         let http_stream = reqwest::Client::builder()
@@ -136,9 +110,6 @@ impl AppState {
             http_stream,
             pinned: Arc::new(Mutex::new(HashMap::new())),
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            downloads: Arc::new(Mutex::new(HashMap::new())),
-            download_cancels: Arc::new(Mutex::new(HashMap::new())),
-            bind_addr,
         }
     }
 

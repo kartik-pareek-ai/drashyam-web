@@ -1,5 +1,4 @@
 pub mod details;
-pub mod downloads;
 pub mod poster;
 pub mod providers;
 pub mod search;
