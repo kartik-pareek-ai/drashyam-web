@@ -30,6 +30,7 @@ async fn main() {
                 .unwrap_or_else(|_| "drashyam_web=info,tower_http=info".into()),
         )
         .init();
+    let _ = drashyam::logging::init();
 
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port: u16 = std::env::var("PORT")
