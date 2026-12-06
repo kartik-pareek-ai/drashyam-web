@@ -126,7 +126,7 @@ pub async fn proxy_handler(
             None => state.http_stream.clone(),
         };
 
-        let upstream_headers = build_headers(&session.headers, &current);
+        let upstream_headers = build_headers(&session.headers, &current, &session.url);
         let mut request = client.get(&current);
         for (name, value) in upstream_headers {
             request = request.header(name.as_str(), value.as_str());
