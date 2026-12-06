@@ -57,7 +57,7 @@ export function parseSubtitles(content: string): Cue[] {
     if (/^\d+$/.test(lines[0].trim())) i = 1;
     // VTT cue settings may follow the timestamp on same line.
     const timeLine = lines[i] ?? "";
-    const match = timeLine.match(/([\d:.]+)\s*-->\s*([\d:.]+)/);
+    const match = timeLine.match(/([\d:.,]+)\s*-->\s*([\d:.,]+)/);
     if (!match) continue;
     const start = parseTimestamp(match[1]);
     const end = parseTimestamp(match[2]);

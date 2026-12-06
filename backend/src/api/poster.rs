@@ -5,7 +5,9 @@ use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
+use futures_util::StreamExt;
 use serde::Deserialize;
+use url::Url;
 
 use crate::ssrf::is_safe_url;
 use crate::state::AppState;
@@ -14,6 +16,8 @@ use crate::state::AppState;
 pub struct PosterQuery {
     pub url: String,
 }
+
+const MAX_POSTER_BYTES: usize = 8 * 1024 * 1024;
 
 fn sniff_image_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -29,6 +33,46 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
     }
 }
 
+/// Fetch an image URL with the SSRF guard applied to every redirect hop and
+/// a hard size cap. Returns the body bytes on success.
+async fn fetch_image(state: &AppState, url: &str) -> Option<Vec<u8>> {
+    let mut current = url.to_string();
+    for _hop in 0..=3 {
+        if !is_safe_url(&current).await {
+            return None;
+        }
+        let resp = state.http_stream.get(&current).send().await.ok()?;
+        if resp.status().is_redirection() {
+            let location = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            drop(resp);
+            current = Url::parse(&current)
+                .ok()?
+                .join(&location?)
+                .ok()?
+                .to_string();
+            continue;
+        }
+        if !resp.status().is_success() {
+            return None;
+        }
+        let mut body = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.ok()?;
+            if body.len() + chunk.len() > MAX_POSTER_BYTES {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        return Some(body);
+    }
+    None
+}
+
 /// GET /api/poster?url=... — image proxy so posters load without CORS issues.
 pub async fn poster(
     State(state): State<Arc<AppState>>,
@@ -40,7 +84,7 @@ pub async fn poster(
     if !is_safe_url(&query.url).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(bytes) = state.service.fetch_poster_bytes(&query.url).await else {
+    let Some(bytes) = fetch_image(&state, &query.url).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mime = sniff_image_mime(&bytes);

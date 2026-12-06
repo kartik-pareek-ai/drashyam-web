@@ -6,17 +6,12 @@
 //! stored headers are forwarded; otherwise only `User-Agent` and `Referer` are
 //! sent so signed cookies never leak to a different origin.
 
-/// Extract `host[:port]` authority from an http(s) URL.
-pub fn host_authority(url: &str) -> Option<String> {
-    let after_scheme = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = after_scheme.split('/').next()?;
-    if authority.is_empty() {
-        None
-    } else {
-        Some(authority.to_ascii_lowercase())
-    }
+/// Extract `scheme://host[:port]` origin from an http(s) URL.
+fn origin(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default()?;
+    Some(format!("{}://{}:{}", parsed.scheme(), host.to_ascii_lowercase(), port))
 }
 
 fn is_hop_by_hop(name: &str) -> bool {
@@ -41,18 +36,20 @@ pub fn build_headers(
     stored: &[(String, String)],
     target_url: &str,
 ) -> Vec<(String, String)> {
-    let target_host = host_authority(target_url);
-    let referer_host = stored
+    // Full origin comparison (scheme + host + port): credentials stored for an
+    // https origin must never be replayed to the same host over plain http.
+    let target_origin = origin(target_url);
+    let referer_origin = stored
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
-        .and_then(|(_, value)| host_authority(value));
-    let same_host = target_host.is_some() && target_host == referer_host;
+        .and_then(|(_, value)| origin(value));
+    let same_origin = target_origin.is_some() && target_origin == referer_origin;
 
     stored
         .iter()
         .filter(|(name, _)| {
             !is_hop_by_hop(name)
-                && (same_host
+                && (same_origin
                     || name.eq_ignore_ascii_case("user-agent")
                     || name.eq_ignore_ascii_case("referer"))
         })

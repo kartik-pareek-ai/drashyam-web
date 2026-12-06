@@ -46,8 +46,10 @@ export function VideoPlayer({
   const hlsRef = useRef<Hls | null>(null);
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
+  const cuesRef = useRef<Cue[]>([]);
   onProgressRef.current = onProgress;
   onEndedRef.current = onEnded;
+  cuesRef.current = cues;
 
   const src = proxyUrl(sessionId);
 
@@ -117,9 +119,10 @@ export function VideoPlayer({
         ended: false,
       });
       // subtitle cue sync
-      if (cues.length) {
+      const currentCues = cuesRef.current;
+      if (currentCues.length) {
         const t = video.currentTime;
-        const cue = cues.find((c) => t >= c.start && t < c.end) ?? null;
+        const cue = currentCues.find((c) => t >= c.start && t < c.end) ?? null;
         setActiveCue((prev) =>
           prev && cue && prev.start === cue.start && prev.end === cue.end && prev.text === cue.text
             ? prev

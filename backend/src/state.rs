@@ -77,7 +77,6 @@ pub struct DownloadJob {
 #[derive(Clone)]
 pub struct AppState {
     pub service: Arc<MovieBoxService>,
-    pub http: reqwest::Client,
     /// Client that never follows redirects automatically — the proxy validates
     /// each hop itself so a public URL cannot bounce the server into an
     /// internal address.
@@ -92,20 +91,18 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(bind_addr: String) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
-            .build()
-            .unwrap_or_default();
+        // No total deadline: media bodies legitimately stream for minutes.
+        // Bound connection setup and per-read stalls instead.
         let http_stream = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(120))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(drashyam::net::APP_HTTP_USER_AGENT)
             .build()
-            .unwrap_or_else(|_| http.clone());
+            .unwrap_or_default();
         Self {
             service: Arc::new(MovieBoxService::new()),
-            http,
             http_stream,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(HistoryManager::new())),

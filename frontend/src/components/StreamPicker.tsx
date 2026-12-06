@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Play, RefreshCw } from "lucide-react";
 import type { MediaDetails, ProviderKind, Release, SubtitleOption } from "@/lib/types";
 import { play, streams, subtitles } from "@/lib/api";
@@ -32,6 +32,23 @@ export function StreamPicker({
   const [subIndex, setSubIndex] = useState(0); // 0 = none
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+
+  // Latest stream-request context — a slow refresh must not overwrite the
+  // releases of a different subject/episode the user switched to.
+  const latestParams = useRef({ subjectId, provider, season, episode });
+  latestParams.current = { subjectId, provider, season, episode };
+
+  function sameParams(
+    a: { subjectId: string; provider: ProviderKind; season: number; episode: number },
+    b: { subjectId: string; provider: ProviderKind; season: number; episode: number },
+  ) {
+    return (
+      a.subjectId === b.subjectId &&
+      a.provider === b.provider &&
+      a.season === b.season &&
+      a.episode === b.episode
+    );
+  }
 
   const siblingIds = useMemo(
     () => details.dubs.map((d) => d.subject_id).filter(Boolean),
@@ -133,11 +150,17 @@ export function StreamPicker({
         <button
           type="button"
           onClick={() => {
+            const req = { ...latestParams.current };
             setLoading(true);
-            streams(subjectId, provider, season, episode)
-              .then(setReleases)
+            streams(req.subjectId, req.provider, req.season, req.episode)
+              .then((list) => {
+                if (!sameParams(latestParams.current, req)) return;
+                setReleases(list);
+              })
               .catch(() => {})
-              .finally(() => setLoading(false));
+              .finally(() => {
+                if (sameParams(latestParams.current, req)) setLoading(false);
+              });
           }}
           className="icon-btn"
           aria-label="Refresh streams"

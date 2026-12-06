@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { CatalogItem, ProviderKind } from "@/lib/types";
 import { search } from "@/lib/api";
@@ -23,20 +23,27 @@ function SearchPageInner() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exhausted, setExhausted] = useState(false);
+  const requestSeq = useRef(0);
 
   const runSearch = useCallback(
     (query: string, prov: ProviderKind, p: number, append: boolean) => {
       if (!query.trim()) return;
+      const seq = ++requestSeq.current;
       setLoading(true);
       setError(null);
       search(query, prov, p)
         .then((res) => {
+          if (seq !== requestSeq.current) return;
           setItems((prev) => (append ? [...prev, ...res] : res));
           setExhausted(res.length < 15);
           setPage(p);
         })
-        .catch((e) => setError(e?.message ?? "Search failed"))
-        .finally(() => setLoading(false));
+        .catch((e) => {
+          if (seq === requestSeq.current) setError(e?.message ?? "Search failed");
+        })
+        .finally(() => {
+          if (seq === requestSeq.current) setLoading(false);
+        });
     },
     [],
   );

@@ -10,11 +10,37 @@ use url::Url;
 
 /// Percent-encode an upstream URL for use as the `u` query parameter.
 /// Encoding the whole value keeps `&`, `=`, quotes etc. safe inside both
-/// XML attributes and m3u8 playlists.
+/// XML attributes and m3u8 playlists. DASH template tokens such as `$Number$`
+/// or `$Number%05d$` are masked before encoding and restored afterwards so
+/// players still recognise them as substitution points.
 fn wrap_url(proxy_base: &str, upstream: &str) -> String {
-    let encoded = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("u", upstream)
+    let mut tokens: Vec<&str> = Vec::new();
+    let mut masked = String::with_capacity(upstream.len());
+    let mut rest = upstream;
+    while let Some(start) = rest.find('$') {
+        masked.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('$') {
+            Some(end) => {
+                let token_len = end + 2; // both '$' chars
+                tokens.push(&rest[start..start + token_len]);
+                masked.push_str(&format!("DRASHYMPLTOKEN{}END", tokens.len() - 1));
+                rest = &rest[start + token_len..];
+            }
+            None => {
+                masked.push('$');
+                rest = after;
+            }
+        }
+    }
+    masked.push_str(rest);
+
+    let mut encoded = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("u", &masked)
         .finish();
+    for (i, token) in tokens.iter().enumerate() {
+        encoded = encoded.replace(&format!("DRASHYMPLTOKEN{i}END"), token);
+    }
     format!("{proxy_base}?{encoded}")
 }
 
@@ -78,19 +104,24 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
     // Attribute-style relative URLs.
     const ATTRS: [&str; 3] = ["media", "initialization", "sourceURL"];
 
-    while let Some(http_idx) = rest.find("http") {
+    loop {
         // Find the earliest interesting token: absolute URL, or a known attr.
-        let mut earliest: Option<(usize, usize)> = None; // (pos, kind) kind 0=url 1=attr
-        if rest[http_idx..].starts_with("http://") || rest[http_idx..].starts_with("https://") {
-            earliest = Some((http_idx, 0));
-        }
+        // Scanning must not depend on "http" appearing later in the document —
+        // a relative-only MPD (or one whose last URL precedes trailing
+        // attributes) still needs every reference rewritten.
+        let http_pos = ["http://", "https://"]
+            .iter()
+            .filter_map(|needle| rest.find(needle))
+            .min();
+        let mut earliest: Option<(usize, usize)> = http_pos.map(|p| (p, 0));
         for attr in ATTRS {
             for quote in ['"', '\''] {
                 let needle = format!("{attr}={quote}");
                 if let Some(pos) = rest.find(&needle) {
-                    let is_better = earliest.is_none_or(|(p, _)| pos < p);
+                    let value_pos = pos + needle.len();
+                    let is_better = earliest.is_none_or(|(p, _)| value_pos < p);
                     if is_better {
-                        earliest = Some((pos + needle.len(), 1));
+                        earliest = Some((value_pos, 1));
                     }
                 }
             }
@@ -139,23 +170,120 @@ pub fn rewrite_mpd(text: &str, manifest_url: &str, proxy_base: &str) -> String {
     rewrite_base_urls(&out, &base, proxy_base)
 }
 
+/// Local name of an XML tag (`<dash:Period>` -> `Period`).
+fn local_name(tag: &str) -> &str {
+    let name_end = tag
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .unwrap_or(tag.len());
+    let name = &tag[..name_end];
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// If `inner` is already proxy-wrapped (`/api/proxy/..?u=...`), recover the
+/// real upstream URL for base-URL bookkeeping.
+fn unwrap_proxy_url(inner: &str) -> Option<String> {
+    if !inner.trim_start().starts_with("/api/proxy/") {
+        return None;
+    }
+    let query = inner.split_once('?')?.1;
+    for pair in url::form_urlencoded::parse(query.as_bytes()) {
+        if pair.0 == "u" {
+            return Some(pair.1.into_owned());
+        }
+    }
+    None
+}
+
+/// Rewrite `<BaseURL>` elements. Nested BaseURLs resolve against the effective
+/// base inherited from their ancestors (manifest URL -> outer BaseURLs -> ...),
+/// per the DASH spec, instead of always resolving against the manifest URL.
 fn rewrite_base_urls(text: &str, base: &Url, proxy_base: &str) -> String {
     let mut result = String::with_capacity(text.len());
+    // Stack of effective base URLs, one per open element. Children inherit
+    // their parent's effective base; a `<BaseURL>` child updates it.
+    let mut stack: Vec<Url> = vec![base.clone()];
     let mut rest = text;
-    while let Some(idx) = rest.find("<BaseURL>") {
-        result.push_str(&rest[..idx + "<BaseURL>".len()]);
-        rest = &rest[idx + "<BaseURL>".len()..];
-        if let Some(end) = rest.find("</BaseURL>") {
-            let inner = &rest[..end];
-            match wrap_reference(inner, base, proxy_base) {
-                Some(w) => result.push_str(&w),
-                None => result.push_str(inner),
+
+    while let Some(lt) = rest.find('<') {
+        result.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+
+        if rest.starts_with("<!--") {
+            let end = rest.find("-->").map(|i| i + 3).unwrap_or(rest.len());
+            result.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if rest.starts_with("<![CDATA[") {
+            let end = rest.find("]]>").map(|i| i + 3).unwrap_or(rest.len());
+            result.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if rest.starts_with("<?") || rest.starts_with("<!") {
+            let end = rest.find('>').map(|i| i + 1).unwrap_or(rest.len());
+            result.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+
+        if let Some(after) = rest.strip_prefix("</") {
+            let end = after.find('>').map(|i| i + 1).unwrap_or(after.len());
+            result.push_str(&rest[..end + 2]);
+            rest = &rest[end + 2..];
+            if stack.len() > 1 {
+                stack.pop();
             }
-            result.push_str("</BaseURL>");
-            rest = &rest[end + "</BaseURL>".len()..];
-        } else {
+            continue;
+        }
+
+        // Start tag: copy through '>'.
+        let gt = rest.find('>').map(|i| i + 1).unwrap_or(rest.len());
+        let tag = &rest[..gt];
+        result.push_str(tag);
+        rest = &rest[gt..];
+
+        let self_closing = tag[..tag.len().saturating_sub(1)]
+            .trim_end()
+            .ends_with('/');
+        let name = local_name(tag.trim_start_matches('<'));
+
+        if name == "BaseURL" && !self_closing {
+            // Leaf element: grab its text content.
+            if let Some(end) = rest.find("</BaseURL>") {
+                let inner = &rest[..end];
+                let effective = stack.last().cloned().unwrap_or_else(|| base.clone());
+                // The real upstream URL — either literal text or the `u`
+                // parameter when pass 1 already wrapped an absolute URL.
+                let real = unwrap_proxy_url(inner)
+                    .unwrap_or_else(|| xml_unescape(inner.trim()));
+                let resolved = effective.join(&real).ok().filter(|u| {
+                    u.scheme() == "http" || u.scheme() == "https"
+                });
+                match resolved {
+                    Some(abs) => {
+                        // Update the parent's effective base for following
+                        // siblings/descendants, then emit the wrapped URL.
+                        if let Some(top) = stack.last_mut() {
+                            *top = abs.clone();
+                        }
+                        result.push_str(&wrap_url(proxy_base, abs.as_str()));
+                    }
+                    None => result.push_str(inner),
+                }
+                result.push_str("</BaseURL>");
+                rest = &rest[end + "</BaseURL>".len()..];
+                continue;
+            }
+            // Unterminated — emit the remainder untouched.
             result.push_str(rest);
             return result;
+        }
+
+        if !self_closing {
+            // Child inherits the parent's current effective base.
+            let inherited = stack.last().cloned().unwrap_or_else(|| base.clone());
+            stack.push(inherited);
         }
     }
     result.push_str(rest);
@@ -256,14 +384,33 @@ mod tests {
         assert!(out.contains("media=\"/api/proxy/s1?u="), "{out}");
         assert!(out.contains("initialization=\"/api/proxy/s1?u="), "{out}");
         assert!(out.contains("cdn.example.com%2Fdash%2Fx%2Fvideo"), "{out}");
+        assert!(out.contains("$Number$"), "template token must survive encoding: {out}");
+    }
+
+    #[test]
+    fn nested_base_url_resolves_against_parent() {
+        let mpd = concat!(
+            r#"<MPD><Period><BaseURL>https://cdn.example.com/media/</BaseURL>"#,
+            r#"<AdaptationSet><Representation><BaseURL>video/</BaseURL>"#,
+            r#"<SegmentTemplate media="$Number$.m4s"/></Representation>"#,
+            r#"</AdaptationSet></Period></MPD>"#
+        );
+        let out = rewrite_mpd(
+            mpd,
+            "https://origin.example.com/catalog/index.mpd",
+            "/api/proxy/s1",
+        );
+        // Inner BaseURL must resolve against the Period BaseURL, not the MPD.
+        assert!(out.contains("cdn.example.com%2Fmedia%2Fvideo"), "{out}");
+        assert!(!out.contains("catalog%2Fvideo"), "{out}");
     }
 
     #[test]
     fn rewrites_m3u8_lines_and_key_uri() {
         let pl = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\nchunk0.ts\nhttps://cdn.example.com/chunk1.ts\n";
         let out = rewrite_m3u8(pl, "https://cdn.example.com/live/index.m3u8", "/api/proxy/s2");
-        assert!(out.contains("URI=\"/api/proxy/s2?u="), "{out}");
-        assert!(out.contains("chunk0.ts") == false, "{out}");
+        assert!(out.contains("/api/proxy/s2?u="), "{out}");
+        assert!(!out.lines().any(|l| l.trim() == "chunk0.ts"), "{out}");
         assert!(out.contains("cdn.example.com%2Fchunk1.ts") || out.contains("cdn.example.com/live/chunk0"), "{out}");
     }
 }

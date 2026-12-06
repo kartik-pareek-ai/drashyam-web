@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -86,7 +86,9 @@ pub async fn create(
         )
             .into_response();
     }
-    let destination = dir.join(&filename);
+    // Internal path is unique per job so same-named jobs can never share a
+    // .part file or overwrite each other's completed download.
+    let destination = dir.join(format!("{id}.{ext}"));
 
     state.downloads.lock().unwrap().insert(
         id.clone(),
@@ -110,7 +112,8 @@ pub async fn create(
         .insert(id.clone(), cancel.clone());
 
     let proxy_url = format!("http://{}/api/proxy/{}", state.bind_addr, body.session_id);
-    let http = state.http.clone();
+    // Downloads stream for a long time — use the client without a total deadline.
+    let http = state.http_stream.clone();
     let state_for_task = state.clone();
     let job_id = id.clone();
 
@@ -193,11 +196,10 @@ pub async fn cancel(State(state): State<Arc<AppState>>, Path(id): Path<String>) 
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
-/// GET /api/downloads/{id}/file — download the finished file to the browser.
+/// GET /api/downloads/{id}/file — stream the finished file to the browser.
 pub async fn file(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
     let (path, filename) = {
         let downloads = state.downloads.lock().unwrap();
@@ -219,27 +221,32 @@ pub async fn file(
     let Some(path) = path else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(bytes) = tokio::fs::read(&path).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
-    let _ = headers;
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                header::HeaderValue::from_static("application/octet-stream"),
-            ),
-            (
-                header::CONTENT_DISPOSITION,
-                header::HeaderValue::from_str(&format!(
-                    "attachment; filename=\"{filename}\""
-                ))
-                .unwrap_or_else(|_| header::HeaderValue::from_static("attachment")),
-            ),
-        ],
-        Body::from(bytes),
-    )
-        .into_response()
+    let stream = futures_util::stream::unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        use tokio::io::AsyncReadExt;
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+    let mut res = Response::new(Body::from_stream(stream));
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(v) = header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    res
 }
 
 /// DELETE /api/downloads/{id} — remove the job record (keeps the file on disk).

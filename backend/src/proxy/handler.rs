@@ -137,19 +137,31 @@ pub async fn proxy_handler(
         .unwrap_or("")
         .to_string();
 
-    if is_manifest {
-        let bytes = match upstream.bytes().await {
+    // The session URL itself is authoritative for manifest sessions; `u`
+    // overrides can also point at child playlists / nested MPDs, detected by
+    // content type or extension.
+    let manifest_kind = if is_manifest {
+        Some(session.kind)
+    } else {
+        detect_manifest_kind(&current, &content_type)
+    };
+
+    if let Some(kind) = manifest_kind {
+        let bytes = match read_capped(upstream, MAX_MANIFEST_BYTES).await {
             Ok(b) => b,
-            Err(_) => return error_response(StatusCode::BAD_GATEWAY, "manifest read failed"),
+            Err(e) => {
+                tracing::warn!("manifest read failed for {current}: {e}");
+                return error_response(StatusCode::BAD_GATEWAY, "manifest read failed");
+            }
         };
         let text = String::from_utf8_lossy(&bytes);
         let base = proxy_base(&session_id);
-        let rewritten = match session.kind {
+        let rewritten = match kind {
             StreamKind::Dash => rewrite_mpd(&text, &current, &base),
             StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
             StreamKind::File => unreachable!(),
         };
-        let mime = if session.kind == StreamKind::Dash {
+        let mime = if kind == StreamKind::Dash {
             "application/dash+xml"
         } else {
             "application/vnd.apple.mpegurl"
@@ -161,7 +173,7 @@ pub async fn proxy_handler(
             .into_response();
     }
 
-    // Collect passthrough headers before consuming the body stream.
+    // Collect passthrough headers before the body stream consumes `upstream`.
     let mut passthrough: Vec<(header::HeaderName, header::HeaderValue)> = Vec::new();
     for name in [
         header::CONTENT_TYPE,
@@ -176,8 +188,73 @@ pub async fn proxy_handler(
         }
     }
 
-    // Stream the upstream body, preserving range/status semantics.
-    let mut response = Response::new(Body::from_stream(upstream.bytes_stream().map(|r| {
+    // Not a manifest by headers — peek at the first bytes. Child playlists
+    // are sometimes served as octet-stream without a playlist extension.
+    let mut stream = upstream.bytes_stream();
+    let mut held: Vec<bytes::Bytes> = Vec::new();
+    let mut prefix: Vec<u8> = Vec::new();
+    while prefix.len() < 512 && held.len() < 64 {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                let take = (512 - prefix.len()).min(chunk.len());
+                prefix.extend_from_slice(&chunk[..take]);
+                held.push(chunk);
+            }
+            Some(Err(_)) => {
+                return error_response(StatusCode::BAD_GATEWAY, "upstream stream failed");
+            }
+            None => break,
+        }
+    }
+
+    if let Some(kind) = sniff_manifest_kind(&prefix) {
+        let mut body: Vec<u8> = Vec::new();
+        for chunk in held.drain(..) {
+            if body.len() + chunk.len() > MAX_MANIFEST_BYTES {
+                return error_response(StatusCode::BAD_GATEWAY, "manifest too large");
+            }
+            body.extend_from_slice(&chunk);
+        }
+        loop {
+            match stream.next().await {
+                Some(Ok(chunk)) => {
+                    if body.len() + chunk.len() > MAX_MANIFEST_BYTES {
+                        return error_response(StatusCode::BAD_GATEWAY, "manifest too large");
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Some(Err(_)) => {
+                    return error_response(StatusCode::BAD_GATEWAY, "upstream stream failed");
+                }
+                None => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&body);
+        let base = proxy_base(&session_id);
+        let rewritten = match kind {
+            StreamKind::Dash => rewrite_mpd(&text, &current, &base),
+            StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
+            StreamKind::File => unreachable!(),
+        };
+        let mime = if kind == StreamKind::Dash {
+            "application/dash+xml"
+        } else {
+            "application/vnd.apple.mpegurl"
+        };
+        return (
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")],
+            rewritten,
+        )
+            .into_response();
+    }
+
+    // Stream the upstream body (peeked chunks first), preserving
+    // range/status semantics.
+    let body_stream = futures_util::stream::iter(
+        held.into_iter().map(Ok::<bytes::Bytes, reqwest::Error>),
+    )
+    .chain(stream);
+    let mut response = Response::new(Body::from_stream(body_stream.map(|r| {
         r.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })
     })));
     *response.status_mut() = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK);
@@ -204,6 +281,68 @@ pub async fn proxy_handler(
         };
         resp_headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
     }
-    let _ = content_type;
+
+    // Never let active content execute on the application origin: downgrade
+    // markup-ish types to opaque downloads.
+    let served_ct = resp_headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const ACTIVE_TYPES: [&str; 7] = [
+        "text/html",
+        "application/xhtml",
+        "image/svg",
+        "text/xml",
+        "application/xml",
+        "text/javascript",
+        "application/javascript",
+    ];
+    if ACTIVE_TYPES.iter().any(|t| served_ct.starts_with(t)) {
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/octet-stream"),
+        );
+    }
     response
+}
+
+const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+
+/// Read an upstream response body fully, bounded by `cap`.
+async fn read_capped(upstream: reqwest::Response, cap: usize) -> Result<Vec<u8>, &'static str> {
+    let mut body = Vec::new();
+    let mut stream = upstream.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "upstream stream failed")?;
+        if body.len() + chunk.len() > cap {
+            return Err("response exceeds size cap");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Detect a manifest from the response content type or URL extension.
+fn detect_manifest_kind(url: &str, content_type: &str) -> Option<StreamKind> {
+    let ct = content_type.to_ascii_lowercase();
+    let clean = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    if ct.contains("dash+xml") || clean.ends_with(".mpd") {
+        return Some(StreamKind::Dash);
+    }
+    if ct.contains("mpegurl") || clean.ends_with(".m3u8") {
+        return Some(StreamKind::Hls);
+    }
+    None
+}
+
+/// Sniff the first bytes of a body for playlist signatures.
+fn sniff_manifest_kind(prefix: &[u8]) -> Option<StreamKind> {
+    if prefix.windows(7).any(|w| w == b"#EXTM3U") {
+        return Some(StreamKind::Hls);
+    }
+    if prefix.windows(4).any(|w| w == b"<MPD") {
+        return Some(StreamKind::Dash);
+    }
+    None
 }
