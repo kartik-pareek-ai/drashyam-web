@@ -1,37 +1,32 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { History as HistoryIcon, Play, Trash2 } from "lucide-react";
-import { clearHistory, history, posterUrl, removeHistory } from "@/lib/api";
+import { posterUrl } from "@/lib/api";
+import {
+  clearHistoryLocal,
+  getHistory,
+  removeHistoryItem,
+} from "@/lib/history";
 import type { WatchHistoryItem } from "@/lib/types";
 import { formatDuration, timeAgo } from "@/lib/utils";
 
 export default function HistoryPage() {
   const [items, setItems] = useState<WatchHistoryItem[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const refresh = useCallback(() => {
-    history()
-      .then(setItems)
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    setItems(getHistory());
+  }, []);
 
-  async function remove(item: WatchHistoryItem) {
-    await removeHistory(item.provider, item.subject_id, item.season, item.episode).catch(
-      () => {},
-    );
-    refresh();
+  function remove(item: WatchHistoryItem) {
+    removeHistoryItem(item.provider, item.subject_id, item.season, item.episode);
+    setItems(getHistory());
   }
 
-  async function clear() {
-    await clearHistory().catch(() => {});
-    refresh();
+  function clear() {
+    clearHistoryLocal();
+    setItems([]);
   }
 
   return (
@@ -40,7 +35,7 @@ export default function HistoryPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Watch history</h1>
           <p className="mt-1 text-[14px] text-fog">
-            Progress is saved on the backend machine.
+            Progress is saved in this browser only.
           </p>
         </div>
         {items.length > 0 && (
@@ -51,15 +46,7 @@ export default function HistoryPage() {
       </div>
 
       <div className="mt-6 space-y-2.5">
-        {loading && (
-          <>
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="skeleton h-20 w-full rounded-xl" />
-            ))}
-          </>
-        )}
-
-        {!loading && items.length === 0 && (
+        {items.length === 0 && (
           <div className="mt-16 flex flex-col items-center gap-3 text-center">
             <HistoryIcon size={28} className="text-fog" />
             <p className="text-[15px] text-fog">Nothing watched yet.</p>

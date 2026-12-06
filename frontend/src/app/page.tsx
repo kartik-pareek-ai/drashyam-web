@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Popcorn } from "lucide-react";
-import { history, homepage, favorites } from "@/lib/api";
+import { homepage, favorites } from "@/lib/api";
+import { getHistory } from "@/lib/history";
 import type { CatalogItem, FavoriteItem, WatchHistoryItem } from "@/lib/types";
 import { Hero } from "@/components/Hero";
 import { Shelf } from "@/components/Shelf";
@@ -43,30 +44,26 @@ export default function HomePage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.allSettled([
-      homepage("2", 1),
-      history(),
-      favorites(),
-    ]).then(([homeRes, histRes, favRes]) => {
-      if (cancelled) return;
-      if (homeRes.status === "fulfilled") {
-        setDiscover(homeRes.value.items);
-      } else {
-        setError("Could not reach the DRASHYAM backend. Is it running on :8080?");
-      }
-      if (histRes.status === "fulfilled") {
-        setContinueWatching(
-          histRes.value
-            .filter((h) => !h.completed && h.progress_seconds > 0)
-            .slice(0, 12)
-            .map(historyToCatalog),
-        );
-      }
-      if (favRes.status === "fulfilled") {
-        setFavs(favRes.value.slice(0, 12).map(favoriteToCatalog));
-      }
-      setLoading(false);
-    });
+    setContinueWatching(
+      getHistory()
+        .filter((h) => !h.completed && h.progress_seconds > 0)
+        .slice(0, 12)
+        .map(historyToCatalog),
+    );
+    Promise.allSettled([homepage("2", 1), favorites()]).then(
+      ([homeRes, favRes]) => {
+        if (cancelled) return;
+        if (homeRes.status === "fulfilled") {
+          setDiscover(homeRes.value.items);
+        } else {
+          setError("Could not reach the DRASHYAM backend. Is it running on :8080?");
+        }
+        if (favRes.status === "fulfilled") {
+          setFavs(favRes.value.slice(0, 12).map(favoriteToCatalog));
+        }
+        setLoading(false);
+      },
+    );
     return () => {
       cancelled = true;
     };

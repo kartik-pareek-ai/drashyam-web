@@ -8,7 +8,6 @@ import type {
   ProviderKind,
   Release,
   SubtitleOption,
-  WatchHistoryItem,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
@@ -122,59 +121,6 @@ export function play(release: Release, mirrorIndex = 0): Promise<PlayResponse> {
     method: "POST",
     body: JSON.stringify({ release, mirror_index: mirrorIndex }),
   });
-}
-
-// ---- history ----
-
-export function history(): Promise<WatchHistoryItem[]> {
-  return request("/api/history");
-}
-
-export interface ProgressPayload {
-  provider: string;
-  subject_id: string;
-  title: string;
-  cover_url: string | null;
-  stype: number;
-  release_year: string;
-  season: number;
-  episode: number;
-  progress_seconds: number;
-  duration_seconds: number | null;
-  completed: boolean;
-}
-
-export function updateProgress(p: ProgressPayload): Promise<{ ok: boolean }> {
-  return request("/api/history/progress", {
-    method: "POST",
-    body: JSON.stringify(p),
-  });
-}
-
-export function markWatched(p: ProgressPayload): Promise<{ ok: boolean }> {
-  return request("/api/history/watched", {
-    method: "POST",
-    body: JSON.stringify(p),
-  });
-}
-
-export function removeHistory(
-  provider: string,
-  subjectId: string,
-  season = 0,
-  episode = 0,
-): Promise<{ ok: boolean }> {
-  const params = new URLSearchParams({
-    provider,
-    subject_id: subjectId,
-    season: String(season),
-    episode: String(episode),
-  });
-  return request(`/api/history/remove?${params}`, { method: "DELETE" });
-}
-
-export function clearHistory(): Promise<{ ok: boolean }> {
-  return request("/api/history", { method: "DELETE" });
 }
 
 // ---- favorites ----

@@ -4,7 +4,8 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { markWatched, proxyUrl, updateProgress } from "@/lib/api";
+import { proxyUrl } from "@/lib/api";
+import { markWatched, saveProgress } from "@/lib/history";
 import type { SubtitleOption } from "@/lib/types";
 import { VideoPlayer, type ProgressInfo } from "@/components/VideoPlayer";
 
@@ -81,7 +82,7 @@ function WatchInner() {
       // throttle: every 10s, or on completion
       if (!completed && now - lastReport.current < 10_000) return;
       lastReport.current = now;
-      updateProgress({
+      saveProgress({
         provider: p.provider,
         subject_id: p.id,
         title: p.title,
@@ -93,7 +94,7 @@ function WatchInner() {
         progress_seconds: Math.floor(info.currentTime),
         duration_seconds: dur,
         completed,
-      }).catch(() => {});
+      });
     },
     [p],
   );
@@ -111,7 +112,7 @@ function WatchInner() {
       progress_seconds: Math.floor(lastPos.current),
       duration_seconds: durationRef.current,
       completed: true,
-    }).catch(() => {});
+    });
   }, [p]);
 
   const subtitleProxyUrl = useCallback(
