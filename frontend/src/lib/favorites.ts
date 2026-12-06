@@ -27,12 +27,15 @@ function read(): FavoriteItem[] {
   }
 }
 
-function write(items: FavoriteItem[]): void {
-  if (typeof window === "undefined") return;
+function write(items: FavoriteItem[]): boolean {
+  if (typeof window === "undefined") return false;
   try {
     const sorted = [...items].sort((a, b) => b.added_at - a.added_at);
     window.localStorage.setItem(KEY, JSON.stringify(sorted.slice(0, MAX_ITEMS)));
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function getFavorites(): FavoriteItem[] {
@@ -57,8 +60,7 @@ export function toggleFavoriteLocal(f: {
   const idx = items.findIndex((i) => keyOf(i.provider, i.subject_id) === key);
   if (idx >= 0) {
     items.splice(idx, 1);
-    write(items);
-    return false;
+    return !write(items);
   }
   items.push({
     provider: f.provider,
@@ -69,8 +71,7 @@ export function toggleFavoriteLocal(f: {
     release_year: f.release_year,
     added_at: Math.floor(Date.now() / 1000),
   });
-  write(items);
-  return true;
+  return write(items);
 }
 
 export function removeFavoriteLocal(provider: string, subjectId: string): void {
