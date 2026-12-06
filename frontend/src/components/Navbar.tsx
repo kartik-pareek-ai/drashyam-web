@@ -36,7 +36,7 @@ export function Navbar() {
               D
             </span>
           </span>
-          <span className="font-display text-[24px] uppercase leading-none tracking-[0.14em] text-paper">
+          <span className="font-display hidden text-[24px] uppercase leading-none tracking-[0.14em] text-paper sm:inline">
             Drashyam
           </span>
         </Link>
