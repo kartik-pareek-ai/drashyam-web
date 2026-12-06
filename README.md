@@ -55,7 +55,7 @@ The `drashyam` crate is pulled from GitHub as a git dependency
 | Variable | Purpose |
 | -------- | ------- |
 | `PORT` | Listen port (default `8080`) |
-| `CORS_ORIGINS` | Comma-separated allowed origins; empty = allow all (dev only) |
+| `CORS_ORIGINS` | Comma-separated allowed origins; empty = HTTP localhost and loopback origins only |
 | `DRASHYAM_TRUST_PROXY` | `1`/`true` when behind a reverse proxy — rate limiting then uses `X-Forwarded-For` |
 | `DRASHYAM_TRUSTED_PROXIES` | Comma-separated proxy IPs allowed to supply `X-Forwarded-For`; unset = any loopback/private peer |
 
@@ -90,7 +90,21 @@ Set `NEXT_PUBLIC_API_BASE` if the backend is not on `http://localhost:8080`.
 - DASH manifests are fetched through `/api/proxy/...` and rewritten so segment
   URLs route back through the proxy (provider headers/UA/cookies preserved,
   credentials never sent over cleartext HTTP).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3db9f977c1ad976f23da71cd003c9ffb4c39da46d6eeeee6700deea67944384b -->
+
 - HLS/native playback supported via hls.js and Safari native HLS.
+- To download a movie or the selected episode, choose **Download from file mirror**
+  on its details page when a file mirror is available. Direct-file playback also
+  has a Download button. The proxy streams the original container without saving
+  the movie on the server. Manifest-only releases can be watched but cannot be
+  downloaded as one playable file here. Server-side remuxing is not configured
+  on the shared 512 MB instance; try a file mirror or another provider.
+- The public web service exposes MovieBox, 4KHDHub and Dramachi. The BDIX
+  providers need network access this deployment cannot rely on.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Security notes
 

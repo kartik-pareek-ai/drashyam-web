@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -15,7 +16,11 @@ pub enum StreamKind {
 
 impl StreamKind {
     pub fn detect(url: &str) -> Self {
-        let clean = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+        let clean = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .to_ascii_lowercase();
         if clean.ends_with(".mpd") || clean.contains("/dash/") {
             Self::Dash
         } else if clean.ends_with(".m3u8") || clean.contains(".m3u8?") {
@@ -32,6 +37,8 @@ pub struct ProxySession {
     pub headers: Vec<(String, String)>,
     pub kind: StreamKind,
     pub created: Instant,
+    refs: Arc<Mutex<HashSet<u64>>>,
+    hasher: RandomState,
     /// Hosts the `u=` override may fetch: the session URL's host plus every
     /// host seen in manifests this session served and provider-verified
     /// subtitle hosts. Anything else is refused so the proxy cannot be used
@@ -53,15 +60,36 @@ impl ProxySession {
             headers,
             kind,
             created: Instant::now(),
+            refs: Default::default(),
+            hasher: RandomState::new(),
             allowed_hosts: Arc::new(Mutex::new(allowed_hosts)),
         }
     }
 
+    pub fn register_reference(&self, url: &url::Url) {
+        let mut refs = self.refs.lock().unwrap();
+        if refs.len() < 32768 {
+            refs.insert(self.hasher.hash_one(url.as_str()));
+        }
+        if let Some(host) = url.host_str() {
+            self.allow_host(host);
+        }
+    }
+
+    pub fn issued_reference(&self, raw: &str) -> bool {
+        url::Url::parse(raw).ok().is_some_and(|u| {
+            self.refs
+                .lock()
+                .unwrap()
+                .contains(&self.hasher.hash_one(u.as_str()))
+        })
+    }
+
     pub fn allow_host(&self, host: &str) {
-        self.allowed_hosts
-            .lock()
-            .unwrap()
-            .insert(host.to_ascii_lowercase());
+        let mut hosts = self.allowed_hosts.lock().unwrap();
+        if hosts.len() < 128 {
+            hosts.insert(host.to_ascii_lowercase());
+        }
     }
 
     pub fn is_host_allowed(&self, host: &str) -> bool {
@@ -153,7 +181,10 @@ impl AppState {
 
     pub fn get_session(&self, id: &str) -> Option<ProxySession> {
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.retain(|_, s| !s.is_expired());
+        if sessions.get(id)?.is_expired() {
+            sessions.remove(id);
+            return None;
+        }
         sessions.get(id).cloned()
     }
 }

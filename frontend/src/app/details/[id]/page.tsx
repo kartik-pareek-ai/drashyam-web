@@ -36,6 +36,8 @@ function DetailsInner() {
   const [favorited, setFavorited] = useState(false);
   const [favBusy, setFavBusy] = useState(false);
 
+  const requestedSeason = Number(searchParams.get("season"));
+  const requestedEpisode = Number(searchParams.get("episode"));
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -45,9 +47,9 @@ function DetailsInner() {
         if (cancelled) return;
         setData(d);
         setFavorited(isFavorite(d.id.provider, d.id.value));
-        const firstSeason = d.seasons[0]?.number ?? 0;
-        setSeason(firstSeason);
-        setEpisode(d.seasons[0]?.episodes[0]?.number ?? 0);
+        const current = d.seasons.find(s => s.number === requestedSeason) ?? d.seasons[0];
+        setSeason(current?.number ?? 0);
+        setEpisode((current?.episodes.find(e => e.number === requestedEpisode) ?? current?.episodes[0])?.number ?? 0);
       })
       .catch((e) => {
         if (!cancelled) setError(e?.message ?? "Failed to load details");
@@ -58,7 +60,7 @@ function DetailsInner() {
     return () => {
       cancelled = true;
     };
-  }, [id, provider]);
+  }, [id, provider, requestedSeason, requestedEpisode]);
 
   // subject id switches when a dub/language is picked
   const subjectId = useMemo(() => {
@@ -108,6 +110,7 @@ function DetailsInner() {
     return (
       <div className="mx-auto max-w-[1400px] px-4 pb-16 pt-36 text-center sm:px-6">
         <p className="text-[15px] text-fog">{error ?? "Title not found."}</p>
+        <button className="btn btn-ghost" onClick={() => window.location.reload()}>Retry</button>
         <Link href="/search" className="btn btn-ghost mt-4">
           Back to search
         </Link>

@@ -43,7 +43,11 @@ fn sanitize_filename(raw: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let trimmed = cleaned.trim_matches(['.', ' ']).chars().take(120).collect::<String>();
+    let trimmed = cleaned
+        .trim_matches(['.', ' '])
+        .chars()
+        .take(120)
+        .collect::<String>();
     if trimmed.is_empty() {
         "video".to_string()
     } else {
@@ -52,9 +56,24 @@ fn sanitize_filename(raw: &str) -> String {
 }
 
 /// Media extension for a URL path (query stripped), defaulting to mp4.
-fn url_extension(raw: &str) -> &'static str {
+fn media_extension(raw: &str, mime: &str) -> &'static str {
+    match mime {
+        "video/mp4" | "application/mp4" => return "mp4",
+        "video/x-matroska" | "video/mkv" | "application/x-matroska" => return "mkv",
+        "video/webm" => return "webm",
+        "video/quicktime" => return "mov",
+        "video/mp2t" => return "ts",
+        "video/x-msvideo" => return "avi",
+        _ => {}
+    }
     let clean = raw.split(['?', '#']).next().unwrap_or(raw);
-    match clean.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+    match clean
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "mkv" => "mkv",
         "webm" => "webm",
         "mov" => "mov",
@@ -100,28 +119,6 @@ fn host_allowed(session: &crate::state::ProxySession, target: &str) -> bool {
     }
 }
 
-/// After a manifest rewrite every fetchable reference is a `?u=<encoded>`
-/// parameter — harvest those upstream hosts into the session allowlist so
-/// the player can fetch the segments the manifest just advertised.
-fn register_manifest_hosts(session: &crate::state::ProxySession, rewritten: &str) {
-    let mut rest = rewritten;
-    while let Some(pos) = rest.find("?u=") {
-        rest = &rest[pos + 3..];
-        let end = rest
-            .find(|c: char| c == '&' || c == '"' || c == '\'' || c == '<' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        let encoded = &rest[..end];
-        rest = &rest[end..];
-        if let Some((_, upstream)) =
-            url::form_urlencoded::parse(format!("u={encoded}").as_bytes()).next()
-        {
-            if let Some(host) = url_host(&upstream) {
-                session.allow_host(&host);
-            }
-        }
-    }
-}
-
 /// GET /api/proxy/{session}?u=<optional upstream override>
 ///
 /// - No `u`: serves the session URL itself. For DASH/HLS sessions this returns
@@ -149,6 +146,20 @@ pub async fn proxy_handler(
         (Some(name), false, StreamKind::File) => Some(sanitize_filename(name)),
         (None, _, _) => None,
     };
+    static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = if download_name.is_some() {
+        match DOWNLOADS.try_acquire() {
+            Ok(p) => Some(p),
+            Err(_) => {
+                return error_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "downloads busy; try again later",
+                )
+            }
+        }
+    } else {
+        None
+    };
     let target_url = match query.u {
         Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
         Some(_) => return error_response(StatusCode::BAD_REQUEST, "invalid upstream url"),
@@ -168,7 +179,7 @@ pub async fn proxy_handler(
     let mut upstream = None;
     for _hop in 0..=5 {
         let Some((domain, addrs)) = public_addrs(&current).await else {
-            tracing::warn!("proxy blocked unsafe upstream: {current}");
+            tracing::warn!("proxy blocked unsafe upstream");
             return error_response(StatusCode::FORBIDDEN, "upstream url not allowed");
         };
         // Pin DNS to the validated addresses so a rebind between check and
@@ -184,20 +195,21 @@ pub async fn proxy_handler(
             request = request.header(name.as_str(), value.as_str());
         }
         // Forward the client's Range header for seekable playback.
-        if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-            request = request.header(header::RANGE, range);
-        }
-        if let Some(if_range) = headers
-            .get(header::IF_RANGE)
+        if let Some(range) = headers
+            .get(header::RANGE)
+            .filter(|_| !is_manifest)
             .and_then(|v| v.to_str().ok())
         {
+            request = request.header(header::RANGE, range);
+        }
+        if let Some(if_range) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) {
             request = request.header(header::IF_RANGE, if_range);
         }
 
         let resp = match request.send().await {
             Ok(resp) => resp,
-            Err(err) => {
-                tracing::warn!("proxy upstream error for {current}: {err}");
+            Err(_) => {
+                tracing::warn!("proxy upstream request failed");
                 return error_response(StatusCode::BAD_GATEWAY, "upstream request failed");
             }
         };
@@ -253,6 +265,29 @@ pub async fn proxy_handler(
         .unwrap_or("")
         .to_string();
 
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if download_name.is_some()
+        && !(mime.is_empty()
+            || mime.starts_with("video/")
+            || matches!(
+                mime.as_str(),
+                "application/octet-stream"
+                    | "binary/octet-stream"
+                    | "application/x-matroska"
+                    | "application/mp4"
+            ))
+    {
+        return error_response(
+            StatusCode::BAD_GATEWAY,
+            "server did not return a media file",
+        );
+    }
+
     // The session URL itself is authoritative for manifest sessions; `u`
     // overrides can also point at child playlists / nested MPDs, detected by
     // content type or extension.
@@ -263,31 +298,20 @@ pub async fn proxy_handler(
     };
 
     if let Some(kind) = manifest_kind {
+        if has_override && !session.issued_reference(&target_url) {
+            return error_response(StatusCode::FORBIDDEN, "unlisted playlist");
+        }
+        if download_name.is_some() {
+            return error_response(StatusCode::BAD_REQUEST, "choose a direct-file mirror");
+        }
         let bytes = match read_capped(upstream, MAX_MANIFEST_BYTES).await {
             Ok(b) => b,
             Err(e) => {
-                tracing::warn!("manifest read failed for {current}: {e}");
+                tracing::warn!("manifest read failed: {e}");
                 return error_response(StatusCode::BAD_GATEWAY, "manifest read failed");
             }
         };
-        let text = String::from_utf8_lossy(&bytes);
-        let base = proxy_base(&session_id);
-        let rewritten = match kind {
-            StreamKind::Dash => rewrite_mpd(&text, &current, &base),
-            StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
-            StreamKind::File => unreachable!(),
-        };
-        register_manifest_hosts(&session, &rewritten);
-        let mime = if kind == StreamKind::Dash {
-            "application/dash+xml"
-        } else {
-            "application/vnd.apple.mpegurl"
-        };
-        return (
-            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")],
-            rewritten,
-        )
-            .into_response();
+        return manifest_response(&session_id, &session, &current, kind, &bytes);
     }
 
     // Collect passthrough headers before the body stream consumes `upstream`.
@@ -325,6 +349,12 @@ pub async fn proxy_handler(
     }
 
     if let Some(kind) = sniff_manifest_kind(&prefix) {
+        if has_override && !session.issued_reference(&target_url) {
+            return error_response(StatusCode::FORBIDDEN, "unlisted playlist");
+        }
+        if download_name.is_some() {
+            return error_response(StatusCode::BAD_REQUEST, "choose a direct-file mirror");
+        }
         let mut body: Vec<u8> = Vec::new();
         for chunk in held.drain(..) {
             if body.len() + chunk.len() > MAX_MANIFEST_BYTES {
@@ -346,33 +376,16 @@ pub async fn proxy_handler(
                 None => break,
             }
         }
-        let text = String::from_utf8_lossy(&body);
-        let base = proxy_base(&session_id);
-        let rewritten = match kind {
-            StreamKind::Dash => rewrite_mpd(&text, &current, &base),
-            StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
-            StreamKind::File => unreachable!(),
-        };
-        register_manifest_hosts(&session, &rewritten);
-        let mime = if kind == StreamKind::Dash {
-            "application/dash+xml"
-        } else {
-            "application/vnd.apple.mpegurl"
-        };
-        return (
-            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")],
-            rewritten,
-        )
-            .into_response();
+        return manifest_response(&session_id, &session, &current, kind, &body);
     }
 
     // Stream the upstream body (peeked chunks first), preserving
     // range/status semantics.
-    let body_stream = futures_util::stream::iter(
-        held.into_iter().map(Ok::<bytes::Bytes, reqwest::Error>),
-    )
-    .chain(stream);
-    let mut response = Response::new(Body::from_stream(body_stream.map(|r| {
+    let body_stream =
+        futures_util::stream::iter(held.into_iter().map(Ok::<bytes::Bytes, reqwest::Error>))
+            .chain(stream);
+    let mut response = Response::new(Body::from_stream(body_stream.map(move |r| {
+        let _keep_permit = &permit;
         r.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })
     })));
     *response.status_mut() = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK);
@@ -423,13 +436,11 @@ pub async fn proxy_handler(
         );
     }
     if let Some(name) = &download_name {
-        let has_ext = name
-            .rsplit_once('.')
-            .is_some_and(|(_, e)| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "ts" | "m2ts"));
-        let filename = if has_ext {
+        let ext = media_extension(&current, &mime);
+        let filename = if name.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
             name.clone()
         } else {
-            format!("{name}.{}", url_extension(&current))
+            format!("{name}.{ext}")
         };
         if let Ok(v) =
             header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
@@ -441,12 +452,44 @@ pub async fn proxy_handler(
             );
         }
     }
-    // Extra containment if a browser ever renders the response directly.
-    resp_headers.insert(
-        header::HeaderName::from_static("content-security-policy"),
-        header::HeaderValue::from_static("sandbox"),
-    );
+
     response
+}
+
+fn manifest_response(
+    session_id: &str,
+    session: &crate::state::ProxySession,
+    current: &str,
+    kind: StreamKind,
+    bytes: &[u8],
+) -> Response {
+    let text = String::from_utf8_lossy(bytes);
+    let path = proxy_base(session_id);
+    let base = crate::proxy::manifest::ManifestProxy {
+        path: &path,
+        session,
+    };
+    let rewritten = match kind {
+        StreamKind::Dash => rewrite_mpd(&text, current, &base),
+        StreamKind::Hls => rewrite_m3u8(&text, current, &base),
+        StreamKind::File => unreachable!(),
+    };
+    let Some(rewritten) = rewritten else {
+        return error_response(StatusCode::BAD_GATEWAY, "invalid or oversized manifest");
+    };
+    let mime = if kind == StreamKind::Dash {
+        "application/dash+xml"
+    } else {
+        "application/vnd.apple.mpegurl"
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        rewritten,
+    )
+        .into_response()
 }
 
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
@@ -468,7 +511,11 @@ async fn read_capped(upstream: reqwest::Response, cap: usize) -> Result<Vec<u8>,
 /// Detect a manifest from the response content type or URL extension.
 fn detect_manifest_kind(url: &str, content_type: &str) -> Option<StreamKind> {
     let ct = content_type.to_ascii_lowercase();
-    let clean = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let clean = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if ct.contains("dash+xml") || clean.ends_with(".mpd") {
         return Some(StreamKind::Dash);
     }
@@ -496,25 +543,34 @@ mod tests {
 
     #[test]
     fn manifest_hosts_are_registered_for_u_overrides() {
-        let session = ProxySession::new(
-            "https://cdn-a.example.com/index.mpd".to_string(),
-            vec![],
+        let session = ProxySession::new("https://cdn-a.example.com/index.mpd".to_string(), vec![]);
+        let manifest = concat!(
+            "<SegmentURL media=\"https://cdn-b.example.com/seg/$Number$.m4s\"/>",
+            "<BaseURL>https://cdn-c.example.com/base/</BaseURL><!-- ?u=https%3A%2F%2Fevil.example.com -->"
         );
-        let rewritten = concat!(
-            "<SegmentURL media=\"/api/proxy/s?u=https%3A%2F%2Fcdn-b.example.com%2Fseg%2F$Number%24$.m4s\"/>",
-            "<BaseURL>/api/proxy/s?u=https%3A%2F%2Fcdn-c.example.com%2Fbase%2F</BaseURL>"
+        let _ = rewrite_mpd(
+            manifest,
+            &session.url,
+            &crate::proxy::manifest::ManifestProxy {
+                path: "/api/proxy/s",
+                session: &session,
+            },
         );
-        register_manifest_hosts(&session, rewritten);
         assert!(session.is_host_allowed("cdn-a.example.com"));
         assert!(session.is_host_allowed("cdn-b.example.com"));
         assert!(session.is_host_allowed("cdn-c.example.com"));
+        assert!(session.issued_reference("https://cdn-c.example.com/base/"));
+        assert!(!session.issued_reference("https://cdn-c.example.com/elsewhere"));
         assert!(!session.is_host_allowed("evil.example.com"));
     }
 
     #[test]
     fn u_override_requires_allowlisted_host() {
         let session = ProxySession::new("https://cdn-a.example.com/v.mp4".to_string(), vec![]);
-        assert!(host_allowed(&session, "https://cdn-a.example.com/other.mp4"));
+        assert!(host_allowed(
+            &session,
+            "https://cdn-a.example.com/other.mp4"
+        ));
         assert!(!host_allowed(&session, "https://evil.example.com/x"));
         assert!(!host_allowed(&session, "not-a-url"));
     }

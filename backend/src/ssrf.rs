@@ -51,7 +51,11 @@ pub fn is_blocked_ip(ip: &IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_blocked_ip(&IpAddr::V4(mapped));
             }
-            v6.is_loopback()
+            let seg = v6.segments();
+            (seg[0] & 0xe000 != 0x2000)
+                || seg[0] == 0x2002
+                || (seg[0] == 0x2001 && matches!(seg[1], 0 | 0xdb8))
+                || v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || v6.is_unique_local()
@@ -101,6 +105,9 @@ pub async fn public_addrs(raw: &str) -> Option<(Option<String>, Vec<SocketAddr>)
             ))
         }
         Host::Domain(domain) => {
+            if domain.ends_with("..") {
+                return None;
+            }
             let domain = domain.trim_end_matches('.').to_ascii_lowercase();
             if domain.is_empty() || is_internal_hostname(&domain) {
                 return None;

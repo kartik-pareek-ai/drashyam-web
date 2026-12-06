@@ -17,6 +17,7 @@ pub struct ProviderInfo {
 pub async fn providers(State(state): State<Arc<AppState>>) -> Json<Vec<ProviderInfo>> {
     let list = ProviderKind::ENABLED
         .iter()
+        .filter(|kind| super::web_provider(**kind))
         .map(|kind| ProviderInfo {
             kind: *kind,
             label: kind.label().to_string(),

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Play, RefreshCw } from "lucide-react";
 import type { MediaDetails, ProviderKind, Release, SubtitleOption } from "@/lib/types";
-import { play, streams, subtitles } from "@/lib/api";
+import { downloadUrl, play, streams, subtitles } from "@/lib/api";
 import { formatBytes, qualityRank, resolutionLabel } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 
@@ -27,7 +27,7 @@ export function StreamPicker({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Release | null>(null);
-  const [mirrorIndex, setMirrorIndex] = useState(0);
+  const [mirrorIndex, setMirrorIndex] = useState(provider === "fourkhdhub" ? -1 : 0);
   const [subOptions, setSubOptions] = useState<SubtitleOption[]>([]);
   const [subIndex, setSubIndex] = useState(0); // 0 = none
   const [starting, setStarting] = useState(false);
@@ -54,6 +54,8 @@ export function StreamPicker({
     setLoading(true);
     setError(null);
     setSelected(null);
+    setMirrorIndex(provider === "fourkhdhub" ? -1 : 0);
+    setStartError(null);
     setSubOptions([]);
     setSubIndex(0);
     streams(subjectId, provider, season, episode)
@@ -101,17 +103,38 @@ export function StreamPicker({
     );
   }, [releases]);
 
-  async function startWatching() {
+  function isFileMirror(m: Release["mirrors"][number]) {
+    const path = m.resolver_url.split(/[?#]/, 1)[0];
+    return !/\.m(?:pd|3u8)$|\/dash\//i.test(path) &&
+      (m.direct_file || /\.(?:mp4|m4v|mkv|mov|avi|webm|ts)$/i.test(path));
+  }
+  const fileRelease = [selected, ...releases].find(r => r?.mirrors.some(isFileMirror));
+  async function startWatching(download = false) {
     if (!selected || starting) return;
+    const seq = requestSeq.current;
     setStarting(true);
     setStartError(null);
     try {
-      const res = await play(selected, mirrorIndex, {
+      const release = download ? fileRelease : selected;
+      if (!release) return;
+      const index = download ? release.mirrors.findIndex(isFileMirror) : mirrorIndex;
+      const res = await play(release, index < 0 ? null : index, {
         subject_id: subjectId,
         season,
         episode,
         siblings: siblingIds,
+        captions: !download && subIndex > 0,
       });
+      if (seq !== requestSeq.current) { setStarting(false); return; }
+      if (download) {
+        if (res.kind !== "file") throw new Error("This server returned a playlist. Try another provider for a file download.");
+        const a = document.createElement("a");
+        a.href = downloadUrl(res.session_id, details.title + (episode ? ` S${season}E${episode}` : ""));
+        a.download = "";
+        a.click();
+        setStarting(false);
+        return;
+      }
       const params = new URLSearchParams({
         session: res.session_id,
         kind: res.kind,
@@ -152,19 +175,23 @@ export function StreamPicker({
             const seq = ++requestSeq.current;
             const current = () => seq === requestSeq.current;
             setLoading(true);
+            setError(null);
+            setStartError(null);
             streams(req.subjectId, req.provider, req.season, req.episode)
               .then((list) => {
                 if (!current()) return;
                 setReleases(list);
+                setSelected(list[0] ?? null);
+                setMirrorIndex(provider === "fourkhdhub" ? -1 : 0);
               })
-              .catch(() => {})
+              .catch((e) => { if (current()) setError(e?.message ?? "Failed to refresh streams"); })
               .finally(() => {
                 if (current()) setLoading(false);
               });
           }}
           className="icon-btn"
           aria-label="Refresh streams"
-          disabled={loading}
+          disabled={loading || starting}
         >
           <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
         </button>
@@ -209,7 +236,7 @@ export function StreamPicker({
                     data-active={active}
                     onClick={() => {
                       setSelected(r);
-                      setMirrorIndex(0);
+                      setMirrorIndex(provider === "fourkhdhub" ? -1 : 0);
                     }}
                   >
                     {resolutionLabel(r.quality)}
@@ -227,6 +254,9 @@ export function StreamPicker({
                 Server
               </label>
               <div className="flex flex-wrap gap-2">
+                {provider === "fourkhdhub" && (
+                  <button type="button" className="chip" data-active={mirrorIndex < 0} onClick={() => setMirrorIndex(-1)}>Auto</button>
+                )}
                 {selected.mirrors.map((m, i) => (
                   <button
                     key={m.label + i}
@@ -296,7 +326,7 @@ export function StreamPicker({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={startWatching}
+                onClick={() => startWatching()}
                 disabled={starting}
               >
                 {starting ? (
@@ -307,6 +337,13 @@ export function StreamPicker({
                 {starting ? "Starting…" : "Start watching"}
               </button>
             </div>
+          )}
+          {fileRelease ? (
+            <button type="button" className="btn btn-ghost" disabled={starting} onClick={() => startWatching(true)}>
+              Download {episode ? `S${season}E${episode}` : "movie"} from file mirror
+            </button>
+          ) : (
+            <p className="text-[12px] text-fog">No direct file listed. Try another provider to download this {episode ? "episode" : "movie"}.</p>
           )}
           {startError && (
             <p className="text-[13px] text-red-400">{startError}</p>

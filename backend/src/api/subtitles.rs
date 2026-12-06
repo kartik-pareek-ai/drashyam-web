@@ -35,6 +35,7 @@ pub async fn subtitles(
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .take(16)
         .collect();
 
     match state
@@ -49,10 +50,6 @@ pub async fn subtitles(
         .await
     {
         Ok(options) => Json(options).into_response(),
-        Err(err) => (
-            axum::http::StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(_) => crate::api::provider_unavailable(),
     }
 }
