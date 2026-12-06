@@ -45,8 +45,7 @@ cp .env.example .env   # optional, defaults are fine for local dev
 cargo run --release
 ```
 
-Listens on `PORT` (default `8080`). Downloads are saved to the
-`drashyam` crate's download directory.
+Listens on `PORT` (default `8080`).
 
 The `drashyam` crate is pulled from GitHub as a git dependency
 (`kartik-pareek-ai/drashyam`, branch `main`).
@@ -72,10 +71,8 @@ The `drashyam` crate is pulled from GitHub as a git dependency
 | GET | `/api/details?provider=&id=` | title details |
 | GET | `/api/streams?provider=&id=&season=&episode=` | streamable releases |
 | POST | `/api/play` | create play session |
-| GET | `/api/play/{id}` | poll session state |
 | GET | `/api/subtitles?...` | external captions |
 | GET | `/api/poster?url=` | poster image proxy |
-| GET/POST/DELETE | `/api/downloads[...]` | download jobs (direct-file streams only) |
 | ANY | `/api/proxy/{session}` | stream proxy (headers forwarded, manifests rewritten) |
 
 ## Frontend
