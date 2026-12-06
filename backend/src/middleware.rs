@@ -79,12 +79,38 @@ fn trust_proxy() -> bool {
     })
 }
 
-fn client_ip(headers: &axum::http::HeaderMap, peer: IpAddr) -> IpAddr {
-    let proxied = match peer {
+static TRUSTED_PROXIES: OnceLock<Option<Vec<IpAddr>>> = OnceLock::new();
+
+fn trusted_proxies() -> &'static Option<Vec<IpAddr>> {
+    TRUSTED_PROXIES.get_or_init(|| {
+        std::env::var("DRASHYAM_TRUSTED_PROXIES")
+            .ok()
+            .map(|v| {
+                v.split(',')
+                    .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+                    .collect()
+            })
+            .filter(|v: &Vec<IpAddr>| !v.is_empty())
+    })
+}
+
+fn is_private_peer(peer: IpAddr) -> bool {
+    match peer {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
-        IpAddr::V6(v6) => v6.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn client_ip(headers: &axum::http::HeaderMap, peer: IpAddr) -> IpAddr {
+    let allowed = match trusted_proxies() {
+        Some(list) => list.contains(&peer),
+        None => is_private_peer(peer),
     };
-    if trust_proxy() && proxied {
+    if trust_proxy() && allowed {
         let xff = header::HeaderName::from_static("x-forwarded-for");
         if let Some(xff) = headers.get(xff).and_then(|v| v.to_str().ok()) {
             if let Some(ip) = xff

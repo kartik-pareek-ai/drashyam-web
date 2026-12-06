@@ -26,12 +26,22 @@ function keyOf(p: {
   return `${p.provider}:${p.subject_id}:${p.season}:${p.episode}`;
 }
 
+function isItem(v: unknown): v is WatchHistoryItem {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    typeof (v as WatchHistoryItem).provider === "string" &&
+    typeof (v as WatchHistoryItem).subject_id === "string" &&
+    typeof (v as WatchHistoryItem).timestamp === "number"
+  );
+}
+
 function read(): WatchHistoryItem[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter(isItem) : [];
   } catch {
     return [];
   }
@@ -40,7 +50,8 @@ function read(): WatchHistoryItem[] {
 function write(items: WatchHistoryItem[]): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(items.slice(0, MAX_ITEMS)));
+    const sorted = [...items].sort((a, b) => b.timestamp - a.timestamp);
+    window.localStorage.setItem(KEY, JSON.stringify(sorted.slice(0, MAX_ITEMS)));
   } catch {}
 }
 

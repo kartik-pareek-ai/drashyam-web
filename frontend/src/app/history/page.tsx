@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { History as HistoryIcon, Play, Trash2 } from "lucide-react";
 import { posterUrl } from "@/lib/api";
@@ -13,7 +13,11 @@ import type { WatchHistoryItem } from "@/lib/types";
 import { formatDuration, timeAgo } from "@/lib/utils";
 
 export default function HistoryPage() {
-  const [items, setItems] = useState<WatchHistoryItem[]>(() => getHistory());
+  const [items, setItems] = useState<WatchHistoryItem[]>([]);
+
+  useEffect(() => {
+    setItems(getHistory());
+  }, []);
 
   function remove(item: WatchHistoryItem) {
     removeHistoryItem(item.provider, item.subject_id, item.season, item.episode);
