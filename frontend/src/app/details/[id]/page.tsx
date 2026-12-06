@@ -4,7 +4,8 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, Heart, Star, Tv } from "lucide-react";
-import { details as fetchDetails, posterUrl, toggleFavorite } from "@/lib/api";
+import { details as fetchDetails, posterUrl } from "@/lib/api";
+import { isFavorite, toggleFavoriteLocal } from "@/lib/favorites";
 import type { MediaDetails, ProviderKind } from "@/lib/types";
 import { StreamPicker } from "@/components/StreamPicker";
 
@@ -43,6 +44,7 @@ function DetailsInner() {
       .then((d) => {
         if (cancelled) return;
         setData(d);
+        setFavorited(isFavorite(d.id.provider, d.id.value));
         const firstSeason = d.seasons[0]?.number ?? 0;
         setSeason(firstSeason);
         setEpisode(d.seasons[0]?.episodes[0]?.number ?? 0);
@@ -69,24 +71,20 @@ function DetailsInner() {
 
   const isSeries = !!data && (data.media_type === "series" || data.seasons.length > 0);
 
-  async function onToggleFavorite() {
+  function onToggleFavorite() {
     if (!data || favBusy) return;
     setFavBusy(true);
-    try {
-      const res = await toggleFavorite({
+    setFavorited(
+      toggleFavoriteLocal({
         provider: data.id.provider,
         subject_id: data.id.value,
         title: data.title,
         cover_url: data.poster_url,
         stype: data.media_type === "series" || data.seasons.length > 0 ? 2 : 1,
         release_year: data.year ?? "",
-      });
-      setFavorited(res.favorited);
-    } catch {
-      /* ignore */
-    } finally {
-      setFavBusy(false);
-    }
+      }),
+    );
+    setFavBusy(false);
   }
 
   if (loading) {

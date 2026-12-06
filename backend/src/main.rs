@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::{
     http::{header, Method},
     middleware as axum_middleware,
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router,
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -38,7 +38,7 @@ async fn main() {
         .unwrap_or(8080);
     let bind_addr = format!("{host}:{port}");
 
-    let state = Arc::new(AppState::new(bind_addr.clone()));
+    let state = Arc::new(AppState::new());
     let rate_limiter = middleware::RateLimiter::default();
 
     // CORS: only local dev origins plus an explicit allowlist from
@@ -81,26 +81,6 @@ async fn main() {
         .route("/api/subtitles", get(api::subtitles::subtitles))
         .route("/api/poster", get(api::poster::poster))
         .route("/api/proxy/{session}", get(proxy::handler::proxy_handler))
-        .route(
-            "/api/history",
-            get(api::history::list).delete(api::history::clear),
-        )
-        .route(
-            "/api/history/progress",
-            post(api::history::progress).get(api::history::lookup),
-        )
-        .route("/api/history/watched", post(api::history::mark_watched))
-        .route("/api/history/remove", delete(api::history::remove))
-        .route("/api/favorites", get(api::favorites::list))
-        .route("/api/favorites/toggle", post(api::favorites::toggle))
-        .route("/api/favorites/remove", delete(api::favorites::remove))
-        .route(
-            "/api/downloads",
-            get(api::downloads::list).post(api::downloads::create),
-        )
-        .route("/api/downloads/{id}/cancel", post(api::downloads::cancel))
-        .route("/api/downloads/{id}/file", get(api::downloads::file))
-        .route("/api/downloads/{id}", delete(api::downloads::remove))
         .fallback_service(ServeDir::new(
             std::env::var("WEB_DIST").unwrap_or_else(|_| "../frontend/out".to_string()),
         ))

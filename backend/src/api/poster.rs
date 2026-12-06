@@ -103,6 +103,10 @@ pub async fn poster(
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let mime = sniff_image_mime(&bytes);
+    if mime == "application/octet-stream" {
+        // Not actually an image — refuse to relay arbitrary public content.
+        return StatusCode::NOT_FOUND.into_response();
+    }
     (
         [
             (header::CONTENT_TYPE, mime),

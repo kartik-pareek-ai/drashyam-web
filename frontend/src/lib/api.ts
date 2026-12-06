@@ -1,6 +1,5 @@
 import type {
   CatalogItem,
-  FavoriteItem,
   HomepageResponse,
   MediaDetails,
   PlayResponse,
@@ -116,47 +115,27 @@ export function subtitles(
   return request(`/api/subtitles?${params}`);
 }
 
-export function play(release: Release, mirrorIndex = 0): Promise<PlayResponse> {
+export function play(
+  release: Release,
+  mirrorIndex = 0,
+  ctx: {
+    subject_id: string;
+    season: number;
+    episode: number;
+    siblings?: string[];
+  } = { subject_id: "", season: 0, episode: 0 },
+): Promise<PlayResponse> {
   return request("/api/play", {
     method: "POST",
-    body: JSON.stringify({ release, mirror_index: mirrorIndex }),
+    body: JSON.stringify({
+      release,
+      mirror_index: mirrorIndex,
+      subject_id: ctx.subject_id,
+      season: ctx.season,
+      episode: ctx.episode,
+      siblings: ctx.siblings ?? [],
+    }),
   });
 }
 
-// ---- favorites ----
-
-export function favorites(): Promise<FavoriteItem[]> {
-  return request("/api/favorites");
-}
-
-export function toggleFavorite(f: {
-  provider: string;
-  subject_id: string;
-  title: string;
-  cover_url: string | null;
-  stype: number;
-  release_year: string;
-}): Promise<{ favorited: boolean }> {
-  return request("/api/favorites/toggle", {
-    method: "POST",
-    body: JSON.stringify(f),
-  });
-}
-
-export function removeFavorite(f: {
-  provider: string;
-  subject_id: string;
-  title: string;
-  stype: number;
-  release_year: string;
-}): Promise<{ ok: boolean }> {
-  const params = new URLSearchParams({
-    provider: f.provider,
-    subject_id: f.subject_id,
-    title: f.title,
-    stype: String(f.stype),
-    release_year: f.release_year,
-  });
-  return request(`/api/favorites/remove?${params}`, { method: "DELETE" });
-}
 

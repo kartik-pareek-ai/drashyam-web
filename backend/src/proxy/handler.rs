@@ -31,6 +31,55 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
+fn url_host(raw: &str) -> Option<String> {
+    if let Ok(u) = Url::parse(raw) {
+        return u.host_str().map(|h| h.to_ascii_lowercase());
+    }
+    // DASH template tokens ($Number$ etc.) can make Url::parse reject an
+    // otherwise valid URL — fall back to scheme://host extraction.
+    let rest = raw.split("://").nth(1)?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = host.split(':').next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// `u=` overrides may only reach hosts this session is entitled to: the
+/// session URL's host, hosts found inside manifests it served, and
+/// provider-verified subtitle hosts registered at play time.
+fn host_allowed(session: &crate::state::ProxySession, target: &str) -> bool {
+    match url_host(target) {
+        Some(host) => session.is_host_allowed(&host),
+        None => false,
+    }
+}
+
+/// After a manifest rewrite every fetchable reference is a `?u=<encoded>`
+/// parameter — harvest those upstream hosts into the session allowlist so
+/// the player can fetch the segments the manifest just advertised.
+fn register_manifest_hosts(session: &crate::state::ProxySession, rewritten: &str) {
+    let mut rest = rewritten;
+    while let Some(pos) = rest.find("?u=") {
+        rest = &rest[pos + 3..];
+        let end = rest
+            .find(|c: char| c == '&' || c == '"' || c == '\'' || c == '<' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let encoded = &rest[..end];
+        rest = &rest[end..];
+        if let Some((_, upstream)) =
+            url::form_urlencoded::parse(format!("u={encoded}").as_bytes()).next()
+        {
+            if let Some(host) = url_host(&upstream) {
+                session.allow_host(&host);
+            }
+        }
+    }
+}
+
 /// GET /api/proxy/{session}?u=<optional upstream override>
 ///
 /// - No `u`: serves the session URL itself. For DASH/HLS sessions this returns
@@ -53,6 +102,9 @@ pub async fn proxy_handler(
         Some(_) => return error_response(StatusCode::BAD_REQUEST, "invalid upstream url"),
         None => session.url.clone(),
     };
+    if has_override && !host_allowed(&session, &target_url) {
+        return error_response(StatusCode::FORBIDDEN, "upstream host not permitted");
+    }
 
     // `u` overrides always fetch concrete files; manifests only come from the
     // session URL itself.
@@ -112,6 +164,12 @@ pub async fn proxy_handler(
                     .map(|u| u.to_string())
             }) {
                 Some(next) => {
+                    if has_override && !host_allowed(&session, &next) {
+                        return error_response(
+                            StatusCode::FORBIDDEN,
+                            "upstream host not permitted",
+                        );
+                    }
                     current = next;
                     continue;
                 }
@@ -167,6 +225,7 @@ pub async fn proxy_handler(
             StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
             StreamKind::File => unreachable!(),
         };
+        register_manifest_hosts(&session, &rewritten);
         let mime = if kind == StreamKind::Dash {
             "application/dash+xml"
         } else {
@@ -242,6 +301,7 @@ pub async fn proxy_handler(
             StreamKind::Hls => rewrite_m3u8(&text, &current, &base),
             StreamKind::File => unreachable!(),
         };
+        register_manifest_hosts(&session, &rewritten);
         let mime = if kind == StreamKind::Dash {
             "application/dash+xml"
         } else {
@@ -356,4 +416,35 @@ fn sniff_manifest_kind(prefix: &[u8]) -> Option<StreamKind> {
         return Some(StreamKind::Dash);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ProxySession;
+
+    #[test]
+    fn manifest_hosts_are_registered_for_u_overrides() {
+        let session = ProxySession::new(
+            "https://cdn-a.example.com/index.mpd".to_string(),
+            vec![],
+        );
+        let rewritten = concat!(
+            "<SegmentURL media=\"/api/proxy/s?u=https%3A%2F%2Fcdn-b.example.com%2Fseg%2F$Number%24$.m4s\"/>",
+            "<BaseURL>/api/proxy/s?u=https%3A%2F%2Fcdn-c.example.com%2Fbase%2F</BaseURL>"
+        );
+        register_manifest_hosts(&session, rewritten);
+        assert!(session.is_host_allowed("cdn-a.example.com"));
+        assert!(session.is_host_allowed("cdn-b.example.com"));
+        assert!(session.is_host_allowed("cdn-c.example.com"));
+        assert!(!session.is_host_allowed("evil.example.com"));
+    }
+
+    #[test]
+    fn u_override_requires_allowlisted_host() {
+        let session = ProxySession::new("https://cdn-a.example.com/v.mp4".to_string(), vec![]);
+        assert!(host_allowed(&session, "https://cdn-a.example.com/other.mp4"));
+        assert!(!host_allowed(&session, "https://evil.example.com/x"));
+        assert!(!host_allowed(&session, "not-a-url"));
+    }
 }

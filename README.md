@@ -16,9 +16,10 @@ DRASHYAM Web is a two-tier application:
   with season/episode and dub pickers, a watch page with dash.js/hls.js player,
   favorites, and watch history.
 
-Watch history and playback progress are stored in the **user's browser**
-(localStorage), so each viewer's progress stays private to their device and
-survives backend restarts. Favorites remain server-side under `DATA_DIR`.
+Watch history, playback progress and favorites are all stored in the
+**user's browser** (localStorage), so each viewer's data stays private to
+their device and survives backend restarts. The backend keeps no per-user
+state.
 
 The app does not host, upload or store any video content — all metadata and
 streams come from third-party providers at request time.
@@ -44,8 +45,7 @@ cp .env.example .env   # optional, defaults are fine for local dev
 cargo run --release
 ```
 
-Listens on `PORT` (default `8080`). Data files (favorites, downloads) live
-under `DATA_DIR` (default `./data`).
+Listens on `PORT` (default `8080`).
 
 The `drashyam` crate is pulled from GitHub as a git dependency
 (`kartik-pareek-ai/drashyam`, branch `main`).
@@ -56,7 +56,6 @@ The `drashyam` crate is pulled from GitHub as a git dependency
 | -------- | ------- |
 | `PORT` | Listen port (default `8080`) |
 | `CORS_ORIGINS` | Comma-separated allowed origins; empty = allow all (dev only) |
-| `DATA_DIR` | Directory for favorites/downloads JSON files |
 | `DRASHYAM_TRUST_PROXY` | `1`/`true` when behind a reverse proxy — rate limiting then uses `X-Forwarded-For` |
 | `DRASHYAM_TRUSTED_PROXIES` | Comma-separated proxy IPs allowed to supply `X-Forwarded-For`; unset = any loopback/private peer |
 
@@ -72,12 +71,8 @@ The `drashyam` crate is pulled from GitHub as a git dependency
 | GET | `/api/details?provider=&id=` | title details |
 | GET | `/api/streams?provider=&id=&season=&episode=` | streamable releases |
 | POST | `/api/play` | create play session |
-| GET | `/api/play/{id}` | poll session state |
 | GET | `/api/subtitles?...` | external captions |
 | GET | `/api/poster?url=` | poster image proxy |
-| GET/POST/DELETE | `/api/favorites[...]` | favorites |
-| GET/POST/DELETE | `/api/history[...]` | watch history (unused by the web UI — history is client-side) |
-| GET/POST/DELETE | `/api/downloads[...]` | download jobs (unused by the web UI — direct play only) |
 | ANY | `/api/proxy/{session}` | stream proxy (headers forwarded, manifests rewritten) |
 
 ## Frontend

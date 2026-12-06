@@ -1,10 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use drashyam::favorites::FavoritesManager;
-use drashyam::history::HistoryManager;
 use drashyam::service::MovieBoxService;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -34,45 +32,48 @@ pub struct ProxySession {
     pub headers: Vec<(String, String)>,
     pub kind: StreamKind,
     pub created: Instant,
+    /// Hosts the `u=` override may fetch: the session URL's host plus every
+    /// host seen in manifests this session served and provider-verified
+    /// subtitle hosts. Anything else is refused so the proxy cannot be used
+    /// as an open relay.
+    pub allowed_hosts: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ProxySession {
     pub fn new(url: String, headers: Vec<(String, String)>) -> Self {
         let kind = StreamKind::detect(&url);
+        let mut allowed_hosts = HashSet::new();
+        if let Ok(parsed) = url::Url::parse(&url) {
+            if let Some(host) = parsed.host_str() {
+                allowed_hosts.insert(host.to_ascii_lowercase());
+            }
+        }
         Self {
             url,
             headers,
             kind,
             created: Instant::now(),
+            allowed_hosts: Arc::new(Mutex::new(allowed_hosts)),
         }
+    }
+
+    pub fn allow_host(&self, host: &str) {
+        self.allowed_hosts
+            .lock()
+            .unwrap()
+            .insert(host.to_ascii_lowercase());
+    }
+
+    pub fn is_host_allowed(&self, host: &str) -> bool {
+        self.allowed_hosts
+            .lock()
+            .unwrap()
+            .contains(&host.to_ascii_lowercase())
     }
 
     pub fn is_expired(&self) -> bool {
         self.created.elapsed().as_secs() > 6 * 3600
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadStatus {
-    Queued,
-    Downloading,
-    Paused,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DownloadJob {
-    pub id: String,
-    pub filename: String,
-    pub downloaded: u64,
-    pub total: Option<u64>,
-    pub bytes_per_second: f64,
-    pub status: DownloadStatus,
-    pub error: Option<String>,
-    pub path: Option<String>,
 }
 
 #[derive(Clone)]
@@ -87,15 +88,10 @@ pub struct AppState {
     /// IPs. Bounded — cleared wholesale when full.
     pub pinned: Arc<Mutex<HashMap<String, reqwest::Client>>>,
     pub sessions: Arc<Mutex<HashMap<String, ProxySession>>>,
-    pub history: Arc<Mutex<HistoryManager>>,
-    pub favorites: Arc<Mutex<FavoritesManager>>,
-    pub downloads: Arc<Mutex<HashMap<String, DownloadJob>>>,
-    pub download_cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
-    pub bind_addr: String,
 }
 
 impl AppState {
-    pub fn new(bind_addr: String) -> Self {
+    pub fn new() -> Self {
         // No total deadline: media bodies legitimately stream for minutes.
         // Bound connection setup and per-read stalls instead.
         let http_stream = reqwest::Client::builder()
@@ -114,11 +110,6 @@ impl AppState {
             http_stream,
             pinned: Arc::new(Mutex::new(HashMap::new())),
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            history: Arc::new(Mutex::new(HistoryManager::new())),
-            favorites: Arc::new(Mutex::new(FavoritesManager::new())),
-            downloads: Arc::new(Mutex::new(HashMap::new())),
-            download_cancels: Arc::new(Mutex::new(HashMap::new())),
-            bind_addr,
         }
     }
 

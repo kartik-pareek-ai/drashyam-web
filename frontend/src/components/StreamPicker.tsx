@@ -106,7 +106,12 @@ export function StreamPicker({
     setStarting(true);
     setStartError(null);
     try {
-      const res = await play(selected, mirrorIndex);
+      const res = await play(selected, mirrorIndex, {
+        subject_id: subjectId,
+        season,
+        episode,
+        siblings: siblingIds,
+      });
       const params = new URLSearchParams({
         session: res.session_id,
         kind: res.kind,
