@@ -2,11 +2,23 @@
 //!
 //! Mirrors DRASHYAM's `proxy::should_forward_header` / `extract_host_authority`
 //! logic (those are `pub(crate)` upstream, so the tiny helpers are re-implemented
-//! here): when the target URL is on the same host as the `Referer` header, all
-//! stored headers are forwarded; otherwise only `User-Agent` and `Referer` are
-//! sent so signed cookies never leak to a different origin.
+//! here): stored headers are forwarded in full only when the target host
+//! matches the session URL's host — the host the credentials were issued for.
+//! The `Referer` header is just another stored header; providers routinely set
+//! it to a unrelated domain while the real auth cookie targets the CDN host.
+//! Other hosts get only `User-Agent` and `Referer`.
 
-/// Extract `scheme://host[:port]` origin from an http(s) URL.
+/// Extract `host[:port]` authority from an http(s) URL (no scheme).
+fn host_authority(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    match parsed.port() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host.to_ascii_lowercase()),
+    }
+}
+
+/// Full origin (scheme + host + port) — used only to detect cleartext targets.
 fn origin(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?;
@@ -31,22 +43,19 @@ fn is_hop_by_hop(name: &str) -> bool {
 }
 
 /// Build the header set to attach to an upstream request for `target_url`,
-/// given the headers stored on a proxy session.
+/// given the headers stored on a proxy session and the session's own URL.
 pub fn build_headers(
     stored: &[(String, String)],
     target_url: &str,
+    session_url: &str,
 ) -> Vec<(String, String)> {
-    // Full origin comparison (scheme + host + port): credentials stored for an
-    // https origin must never be replayed to the same host over plain http.
-    let target_origin = origin(target_url);
-    let referer_origin = stored
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
-        .and_then(|(_, value)| origin(value));
-    let same_origin = target_origin.is_some() && target_origin == referer_origin;
-    // Cleartext targets never receive credentials, even on a same-origin
+    // Credentials go only to the host they were issued for (the session URL's
+    // host), matching DRASHYAM's `forward_all_headers` rule.
+    let same_host = host_authority(target_url).is_some()
+        && host_authority(target_url) == host_authority(session_url);
+    // Cleartext targets never receive credentials, even on a same-host
     // match (an HTTPS->HTTP redirect must not leak cookies).
-    let insecure = target_origin.as_deref().is_some_and(|o| o.starts_with("http://"));
+    let insecure = origin(target_url).as_deref().is_some_and(|o| o.starts_with("http://"));
 
     stored
         .iter()
@@ -61,7 +70,7 @@ pub fn build_headers(
                 // must never cross the wire unencrypted.
                 return lower == "user-agent" || lower == "referer";
             }
-            same_origin || lower == "user-agent" || lower == "referer"
+            same_host || lower == "user-agent" || lower == "referer"
         })
         .cloned()
         .collect()
@@ -82,15 +91,24 @@ mod tests {
     }
 
     #[test]
-    fn keeps_credentials_for_https_same_origin() {
-        let out = build_headers(&stored("https://cdn.example.com/watch"), "https://cdn.example.com/seg.ts");
+    fn keeps_credentials_for_session_host_despite_foreign_referer() {
+        // The real-world MovieBox case: Referer is a unrelated site but the
+        // CDN cookie is issued for the session host — it must be forwarded.
+        let out = build_headers(
+            &stored("https://sportslive.wine/watch"),
+            "https://cdn.example.com/seg.ts",
+            "https://cdn.example.com/index.mpd",
+        );
         assert!(out.iter().any(|(n, _)| n.eq_ignore_ascii_case("cookie")), "{out:?}");
     }
 
     #[test]
-    fn strips_credentials_for_cleartext_targets() {
-        // Same host over http: origin matches, but credentials must not leak.
-        let out = build_headers(&stored("http://cdn.example.com/watch"), "http://cdn.example.com/seg.ts");
+    fn strips_credentials_for_other_hosts() {
+        let out = build_headers(
+            &stored("https://cdn.example.com/watch"),
+            "https://other.example.com/seg.ts",
+            "https://cdn.example.com/index.mpd",
+        );
         for banned in ["cookie", "authorization", "x-api-key"] {
             assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case(banned)), "{banned} leaked: {out:?}");
         }
@@ -98,9 +116,16 @@ mod tests {
     }
 
     #[test]
-    fn scheme_mismatch_drops_credentials() {
-        // https referer vs http target: different origins AND cleartext.
-        let out = build_headers(&stored("https://cdn.example.com/watch"), "http://cdn.example.com/seg.ts");
-        assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case("cookie")), "{out:?}");
+    fn strips_credentials_for_cleartext_targets() {
+        // Same host over http: host matches, but credentials must not leak.
+        let out = build_headers(
+            &stored("http://cdn.example.com/watch"),
+            "http://cdn.example.com/seg.ts",
+            "http://cdn.example.com/index.mpd",
+        );
+        for banned in ["cookie", "authorization", "x-api-key"] {
+            assert!(out.iter().all(|(n, _)| !n.eq_ignore_ascii_case(banned)), "{banned} leaked: {out:?}");
+        }
+        assert!(out.iter().any(|(n, _)| n.eq_ignore_ascii_case("user-agent")), "{out:?}");
     }
 }
