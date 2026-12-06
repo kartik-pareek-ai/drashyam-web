@@ -3,8 +3,8 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
-import { proxyUrl } from "@/lib/api";
+import { ArrowLeft, Download } from "lucide-react";
+import { downloadUrl, proxyUrl } from "@/lib/api";
 import { markWatched, saveProgress } from "@/lib/history";
 import type { SubtitleOption } from "@/lib/types";
 import { VideoPlayer, type ProgressInfo } from "@/components/VideoPlayer";
@@ -155,6 +155,18 @@ function WatchInner() {
           </h1>
           {p.label && <p className="text-[12px] text-fog">{p.label}</p>}
         </div>
+        {p.kind === "file" && (
+          <a
+            href={downloadUrl(
+              p.session,
+              `${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`,
+            )}
+            className="btn btn-ghost inline-flex items-center gap-1.5 text-[13px]"
+            download
+          >
+            <Download size={14} /> Download
+          </a>
+        )}
       </div>
 
       <VideoPlayer

@@ -21,6 +21,48 @@ pub struct ProxyQuery {
     /// Absolute upstream URL to proxy (segment, subtitle, key file...).
     /// When absent, the session's own URL is used (manifest or direct file).
     pub u: Option<String>,
+    /// When set, serve the session's direct file as an attachment download
+    /// with this (sanitized) filename instead of inline playback.
+    pub dl: Option<String>,
+}
+
+/// Reduce a client-supplied download name to a safe ASCII filename: strips
+/// path separators and control chars, collapses whitespace, caps length, and
+/// guarantees a media extension (derived from the URL when missing).
+fn sanitize_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = cleaned.trim_matches(['.', ' ']).chars().take(120).collect::<String>();
+    if trimmed.is_empty() {
+        "video".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Media extension for a URL path (query stripped), defaulting to mp4.
+fn url_extension(raw: &str) -> &'static str {
+    let clean = raw.split(['?', '#']).next().unwrap_or(raw);
+    match clean.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "mkv" => "mkv",
+        "webm" => "webm",
+        "mov" => "mov",
+        "avi" => "avi",
+        "ts" | "m2ts" => "ts",
+        "mp4" | "m4v" => "mp4",
+        _ => "mp4",
+    }
 }
 
 fn proxy_base(session_id: &str) -> String {
@@ -97,6 +139,16 @@ pub async fn proxy_handler(
     };
 
     let has_override = query.u.is_some();
+    let download_name = match (&query.dl, has_override, session.kind) {
+        (Some(_), true, _) | (Some(_), _, StreamKind::Dash | StreamKind::Hls) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "only direct-file streams can be downloaded",
+            );
+        }
+        (Some(name), false, StreamKind::File) => Some(sanitize_filename(name)),
+        (None, _, _) => None,
+    };
     let target_url = match query.u {
         Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
         Some(_) => return error_response(StatusCode::BAD_REQUEST, "invalid upstream url"),
@@ -369,6 +421,25 @@ pub async fn proxy_handler(
             header::CONTENT_TYPE,
             header::HeaderValue::from_static("application/octet-stream"),
         );
+    }
+    if let Some(name) = &download_name {
+        let has_ext = name
+            .rsplit_once('.')
+            .is_some_and(|(_, e)| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "ts" | "m2ts"));
+        let filename = if has_ext {
+            name.clone()
+        } else {
+            format!("{name}.{}", url_extension(&current))
+        };
+        if let Ok(v) =
+            header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+        {
+            resp_headers.insert(header::CONTENT_DISPOSITION, v);
+            resp_headers.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/octet-stream"),
+            );
+        }
     }
     // Extra containment if a browser ever renders the response directly.
     resp_headers.insert(

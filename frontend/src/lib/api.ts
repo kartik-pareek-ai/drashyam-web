@@ -50,6 +50,10 @@ export function proxyUrl(sessionId: string, upstream?: string): string {
   return upstream ? `${base}?u=${encodeURIComponent(upstream)}` : base;
 }
 
+export function downloadUrl(sessionId: string, filename: string): string {
+  return `${API_BASE}/api/proxy/${sessionId}?dl=${encodeURIComponent(filename)}`;
+}
+
 // ---- catalog ----
 
 export function search(
