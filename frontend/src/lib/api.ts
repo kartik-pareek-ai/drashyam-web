@@ -115,10 +115,26 @@ export function subtitles(
   return request(`/api/subtitles?${params}`);
 }
 
-export function play(release: Release, mirrorIndex = 0): Promise<PlayResponse> {
+export function play(
+  release: Release,
+  mirrorIndex = 0,
+  ctx: {
+    subject_id: string;
+    season: number;
+    episode: number;
+    siblings?: string[];
+  } = { subject_id: "", season: 0, episode: 0 },
+): Promise<PlayResponse> {
   return request("/api/play", {
     method: "POST",
-    body: JSON.stringify({ release, mirror_index: mirrorIndex }),
+    body: JSON.stringify({
+      release,
+      mirror_index: mirrorIndex,
+      subject_id: ctx.subject_id,
+      season: ctx.season,
+      episode: ctx.episode,
+      siblings: ctx.siblings ?? [],
+    }),
   });
 }
 

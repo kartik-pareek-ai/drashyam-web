@@ -81,6 +81,16 @@ pub struct PlayRequest {
     /// Optional: override which mirror to use (index into release.mirrors).
     #[serde(default)]
     pub mirror_index: Option<usize>,
+    /// Subject the release belongs to — required so the backend can verify
+    /// the release against a fresh stream list instead of trusting the
+    /// client-supplied URL.
+    pub subject_id: String,
+    #[serde(default)]
+    pub season: usize,
+    #[serde(default)]
+    pub episode: usize,
+    #[serde(default)]
+    pub siblings: Vec<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -133,6 +143,67 @@ async fn resolve_playback_source(
     }
 }
 
+/// scheme://host + path, ignoring the query — signed URLs rotate their
+/// signatures between calls but the resource path stays stable.
+fn url_origin_path(raw: &str) -> String {
+    let clean = raw.split(['?', '#']).next().unwrap_or(raw);
+    match url::Url::parse(clean) {
+        Ok(u) => format!(
+            "{}://{}{}",
+            u.scheme(),
+            u.host_str().unwrap_or(""),
+            u.path()
+        ),
+        Err(_) => clean.to_string(),
+    }
+}
+
+/// Providers whose playback URL comes from a server-side resolver already
+/// (4KHDub resolve, Addons unsupported) don't need release verification.
+fn needs_release_check(provider: ProviderKind) -> bool {
+    !matches!(provider, ProviderKind::FourKHdHub | ProviderKind::Addons)
+}
+
+/// Re-fetch the subject's stream list and confirm the resolved URL really is
+/// one of its mirrors. Without this, /api/play would let anyone register a
+/// proxy session for an arbitrary public URL — an open relay.
+async fn verify_release(
+    state: &AppState,
+    release: &Release,
+    subject_id: &str,
+    season: usize,
+    episode: usize,
+    source_url: &str,
+) -> Result<(), String> {
+    if !needs_release_check(release.provider) {
+        return Ok(());
+    }
+    let fresh = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        episode_streams(state, release.provider, subject_id, season, episode),
+    )
+    .await
+    .map_err(|_| "stream verification timed out".to_string())?
+    .map_err(|e| format!("stream verification failed: {e}"))?;
+
+    let target = url_origin_path(source_url);
+    let found = fresh.iter().any(|r| {
+        let resource_matches = match (&r.resource_id, &release.resource_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        resource_matches
+            && r.mirrors
+                .iter()
+                .any(|m| url_origin_path(&m.resolver_url) == target)
+    });
+    if found {
+        Ok(())
+    } else {
+        Err("release URL not recognised for this title".to_string())
+    }
+}
+
 /// POST /api/play — body: { "release": {...}, "mirror_index": 0 }
 pub async fn play(
     State(state): State<Arc<AppState>>,
@@ -149,6 +220,23 @@ pub async fn play(
         }
     };
 
+    if let Err(msg) = verify_release(
+        &state,
+        &body.release,
+        &body.subject_id,
+        body.season,
+        body.episode,
+        &source.url,
+    )
+    .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response();
+    }
+
     // Ensure a User-Agent is always present — some CDNs reject header-less requests.
     let mut headers = source.headers.clone();
     if !headers
@@ -162,6 +250,47 @@ pub async fn play(
     }
 
     let session_id = state.create_session(source.url.clone(), headers);
+
+    // Register provider-verified subtitle hosts so the player's `u=` fetches
+    // for captions pass the session allowlist. Best-effort: failure only
+    // means subtitles on exotic hosts won't load.
+    if body.release.provider == ProviderKind::MovieBox {
+        if let (Some(resource_id), Some(session)) = (
+            body.release.resource_id.as_deref(),
+            state.get_session(&session_id),
+        ) {
+        let siblings = body.siblings.clone();
+        let subject = body.subject_id.clone();
+        let rid = resource_id.to_string();
+        let season = body.season;
+        let episode = body.episode;
+        let state2 = state.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                state2.service.get_ext_captions(
+                    &subject,
+                    &rid,
+                    &siblings,
+                    season,
+                    episode,
+                ),
+            )
+            .await;
+            if let Ok(Ok(options)) = result {
+                for opt in options {
+                    if let Some(host) = url::Url::parse(&opt.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    {
+                        session.allow_host(&host);
+                    }
+                }
+            }
+        });
+        }
+    }
+
     let kind = StreamKind::detect(&source.url);
     let response = PlayResponse {
         session_id: session_id.clone(),

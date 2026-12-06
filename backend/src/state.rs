@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -32,17 +32,43 @@ pub struct ProxySession {
     pub headers: Vec<(String, String)>,
     pub kind: StreamKind,
     pub created: Instant,
+    /// Hosts the `u=` override may fetch: the session URL's host plus every
+    /// host seen in manifests this session served and provider-verified
+    /// subtitle hosts. Anything else is refused so the proxy cannot be used
+    /// as an open relay.
+    pub allowed_hosts: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ProxySession {
     pub fn new(url: String, headers: Vec<(String, String)>) -> Self {
         let kind = StreamKind::detect(&url);
+        let mut allowed_hosts = HashSet::new();
+        if let Ok(parsed) = url::Url::parse(&url) {
+            if let Some(host) = parsed.host_str() {
+                allowed_hosts.insert(host.to_ascii_lowercase());
+            }
+        }
         Self {
             url,
             headers,
             kind,
             created: Instant::now(),
+            allowed_hosts: Arc::new(Mutex::new(allowed_hosts)),
         }
+    }
+
+    pub fn allow_host(&self, host: &str) {
+        self.allowed_hosts
+            .lock()
+            .unwrap()
+            .insert(host.to_ascii_lowercase());
+    }
+
+    pub fn is_host_allowed(&self, host: &str) -> bool {
+        self.allowed_hosts
+            .lock()
+            .unwrap()
+            .contains(&host.to_ascii_lowercase())
     }
 
     pub fn is_expired(&self) -> bool {
