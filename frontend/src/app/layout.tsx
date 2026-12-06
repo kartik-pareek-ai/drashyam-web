@@ -19,6 +19,9 @@ export const metadata: Metadata = {
   title: "Drashyam — Stream Movies & Shows",
   description:
     "Search and stream movies, TV shows and live content through the DRASHYAM catalog.",
+  verification: {
+    google: "aRqhfGjo8VcSgzJvUiZi6JLXGt2YYhPuTlmuZRFEhqU",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
