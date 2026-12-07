@@ -10,12 +10,7 @@ const NAV = [
   { href: "/search?type=series", label: "TV Shows", type: "series" },
   { href: "/search?type=movie", label: "Movies", type: "movie" },
   { href: "/search?type=anime", label: "Anime", type: "anime" },
-  { href: "/search?type=games", label: "Games", type: "games" },
-  { href: "/search?type=livetv", label: "LiveTV", type: "livetv" },
-  { href: "/search?type=sports", label: "Sports", type: "sports" },
-  { href: "/search?type=torrents", label: "Torrents", type: "torrents" },
   { href: "/favorites", label: "My List" },
-  { href: "/search?type=language", label: "Browse by Language", type: "language" },
 ];
 
 export function Navbar() {
