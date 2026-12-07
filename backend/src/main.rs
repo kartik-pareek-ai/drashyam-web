@@ -18,8 +18,19 @@ use tower_http::services::ServeDir;
 
 use crate::state::AppState;
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "ok": true, "service": "drashyam-web" }))
+async fn health(
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "service": "drashyam-web",
+        "client_ip": middleware::client_ip(&headers, addr.ip()).to_string(),
+        "peer_ip": addr.ip().to_string(),
+        "xff": headers
+            .get(axum::http::header::HeaderName::from_static("x-forwarded-for"))
+            .and_then(|v| v.to_str().ok()),
+    }))
 }
 
 #[tokio::main]
