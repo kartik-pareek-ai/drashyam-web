@@ -117,12 +117,27 @@ pub fn client_ip(headers: &axum::http::HeaderMap, peer: IpAddr) -> IpAddr {
     if trust_proxy() && allowed {
         let xff = header::HeaderName::from_static("x-forwarded-for");
         if let Some(xff) = headers.get(xff).and_then(|v| v.to_str().ok()) {
-            if let Some(ip) = xff
-                .rsplit(',')
-                .next()
-                .map(str::trim)
-                .and_then(|s| s.parse::<IpAddr>().ok())
-            {
+            let ips: Vec<IpAddr> = xff
+                .split(',')
+                .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+                .collect();
+            // Production chain: [client-spoofable prefix..., real client,
+            // edge proxy, internal hops]. Trailing private/reserved entries
+            // are infrastructure appended by our proxies — drop them, then
+            // the client is the entry before the last public one (the edge
+            // proxy itself). Taking the raw last entry keys every request to
+            // a different internal hop and disables the limiter.
+            let mut end = ips.len();
+            while end > 0 && crate::ssrf::is_blocked_ip(&ips[end - 1]) {
+                end -= 1;
+            }
+            let public = &ips[..end];
+            let client = match public.len() {
+                0 => None,
+                1 => Some(public[0]),
+                _ => Some(public[public.len() - 2]),
+            };
+            if let Some(ip) = client {
                 return ip;
             }
         }
@@ -173,4 +188,40 @@ pub async fn security_headers(req: Request<Body>, next: Next) -> Response<Body> 
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers_with(xff: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            header::HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_str(xff).unwrap(),
+        );
+        h
+    }
+
+    #[test]
+    fn client_ip_skips_spoofed_prefix_and_internal_hops() {
+        std::env::set_var("DRASHYAM_TRUST_PROXY", "1");
+        // Mirrors the observed production chain: spoofable prefix, real
+        // client, edge proxy, private internal hop.
+        let h = headers_with("6.6.6.6, 1.1.1.1, 47.247.180.98, 172.71.9.9, 10.28.62.74");
+        assert_eq!(
+            client_ip(&h, "127.0.0.1".parse().unwrap()).to_string(),
+            "47.247.180.98"
+        );
+    }
+
+    #[test]
+    fn client_ip_uses_single_public_entry() {
+        std::env::set_var("DRASHYAM_TRUST_PROXY", "1");
+        let h = headers_with("8.8.8.8, 10.0.0.1");
+        assert_eq!(
+            client_ip(&h, "127.0.0.1".parse().unwrap()).to_string(),
+            "8.8.8.8"
+        );
+    }
 }
