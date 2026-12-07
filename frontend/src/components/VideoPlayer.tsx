@@ -184,7 +184,7 @@ export function VideoPlayer({
 
       {loading && !error && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/60">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-flame" />
+          <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
         </div>
       )}
       {error && (

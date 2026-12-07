@@ -38,7 +38,7 @@ export default function FavoritesPage() {
   }
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-36 sm:px-6">
+    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-24 sm:px-6">
       <h1 className="text-2xl font-bold tracking-tight">Favorites</h1>
       <p className="mt-1 text-[14px] text-fog">
         Saved titles, newest first — stored in this browser only.

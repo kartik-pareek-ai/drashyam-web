@@ -30,7 +30,7 @@ export default function HistoryPage() {
   }
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-36 sm:px-6">
+    <div className="mx-auto max-w-[1400px] px-4 pb-8 pt-24 sm:px-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Watch history</h1>
@@ -86,7 +86,7 @@ export default function HistoryPage() {
                 )}
               </Link>
               <div className="min-w-0 flex-1">
-                <Link href={href} className="block truncate text-[14px] font-medium hover:text-flame">
+                <Link href={href} className="block truncate text-[14px] font-medium hover:text-accent">
                   {item.title}
                   {item.stype === 2 && item.episode > 0 && (
                     <span className="ml-2 text-[12px] font-normal text-fog">

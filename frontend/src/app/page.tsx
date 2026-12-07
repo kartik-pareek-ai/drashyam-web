@@ -76,14 +76,14 @@ export default function HomePage() {
         <Hero item={featured} />
       ) : (
         <div className="relative overflow-hidden">
-          <div className="mx-auto flex min-h-[300px] max-w-[1400px] items-center px-4 pt-36 sm:px-6">
+          <div className="mx-auto flex min-h-[300px] max-w-[1400px] items-center px-4 pt-24 sm:px-6">
             <div className="max-w-xl">
               <h1 className="text-balance text-4xl font-bold leading-[1.05] tracking-tight sm:text-5xl">
                 Stream movies &amp; shows
               </h1>
               <p className="mt-4 max-w-lg text-[15px] leading-relaxed text-mist/90">
                 Search the catalog, pick a quality and audio track, and start
-                watching — all through the DRASHYAM backend.
+                watching — all through the DRISHYAM backend.
               </p>
             </div>
           </div>
@@ -98,16 +98,23 @@ export default function HomePage() {
         )}
 
         <Shelf
-          title="Discover"
+          title="Trending Now"
           items={discover.slice(featured ? 1 : 0, featured ? 13 : 12)}
           loading={loading}
+          href="/search"
         />
 
         {continueWatching.length > 0 && (
-          <Shelf title="Continue watching" items={continueWatching} />
+          <Shelf
+            title="Continue Watching"
+            items={continueWatching}
+            href="/history"
+          />
         )}
 
-        {favs.length > 0 && <Shelf title="Favorites" items={favs} />}
+        {favs.length > 0 && (
+          <Shelf title="My List" items={favs} href="/favorites" />
+        )}
 
         {!loading && discover.length === 0 && !error && (
           <div className="mt-16 flex flex-col items-center gap-4 text-center">
