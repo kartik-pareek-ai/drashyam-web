@@ -79,19 +79,10 @@ export default function HomePage() {
         .map(historyToCatalog),
     );
     setFavs(getFavorites().slice(0, 12).map(favoriteToCatalog));
-    Promise.all([1, 2, 3].map((p) => homepage("2", p)))
-      .then((pages) => {
+    homepage("2", 1)
+      .then((res) => {
         if (cancelled) return;
-        const seen = new Set<string>();
-        const all = pages
-          .flatMap((res) => res.items)
-          .filter((item) => {
-            const key = `${item.id.provider}:${item.id.value}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
-        setDiscover(dailyShuffle(all).slice(0, 50));
+        setDiscover(dailyShuffle(res.items).slice(0, 50));
         setLoading(false);
       })
       .catch(() => {
