@@ -36,6 +36,33 @@ function favoriteToCatalog(item: FavoriteItem): CatalogItem {
   };
 }
 
+// deterministic PRNG so the homepage order changes once per day, not per reload
+function dailySeed(): number {
+  const d = new Date();
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function dailyShuffle<T>(items: T[]): T[] {
+  const rand = mulberry32(dailySeed());
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 export default function HomePage() {
   const [discover, setDiscover] = useState<CatalogItem[]>([]);
   const [continueWatching, setContinueWatching] = useState<CatalogItem[]>([]);
@@ -52,10 +79,19 @@ export default function HomePage() {
         .map(historyToCatalog),
     );
     setFavs(getFavorites().slice(0, 12).map(favoriteToCatalog));
-    homepage("2", 1)
-      .then((res) => {
+    Promise.all([1, 2, 3].map((p) => homepage("2", p)))
+      .then((pages) => {
         if (cancelled) return;
-        setDiscover(res.items);
+        const seen = new Set<string>();
+        const all = pages
+          .flatMap((res) => res.items)
+          .filter((item) => {
+            const key = `${item.id.provider}:${item.id.value}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        setDiscover(dailyShuffle(all).slice(0, 50));
         setLoading(false);
       })
       .catch(() => {
@@ -99,7 +135,7 @@ export default function HomePage() {
 
         <Shelf
           title="Trending Now"
-          items={discover.slice(featured ? 1 : 0, featured ? 13 : 12)}
+          items={discover.slice(featured ? 1 : 0)}
           loading={loading}
           href="/search"
         />
