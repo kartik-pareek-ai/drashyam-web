@@ -1,4 +1,4 @@
-// Types mirroring the DRASHYAM backend API (serde names).
+// Types mirroring the DRISHYAM backend API (serde names).
 
 export type ProviderKind =
   | "moviebox"

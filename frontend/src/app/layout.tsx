@@ -16,9 +16,9 @@ const bebasNeue = Bebas_Neue({
 });
 
 export const metadata: Metadata = {
-  title: "Drashyam — Stream Movies & Shows",
+  title: "Drishyam — Stream Movies & Shows",
   description:
-    "Search and stream movies, TV shows and live content through the DRASHYAM catalog.",
+    "Search and stream movies, TV shows, anime and more through the DRISHYAM catalog.",
   verification: {
     google: "aRqhfGjo8VcSgzJvUiZi6JLXGt2YYhPuTlmuZRFEhqU",
   },
@@ -35,18 +35,19 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <Navbar />
         </Suspense>
         <main className="flex-1 w-full">{children}</main>
-        <footer className="border-t border-line">
-          <div className="mx-auto flex max-w-[1400px] flex-col items-center gap-1 px-4 py-6 text-center sm:px-6">
-            <p className="font-display text-lg uppercase tracking-[0.2em] text-paper/80">
-              Drashyam
+        <footer className="border-t border-white/[0.07]">
+          <div className="mx-auto flex max-w-[1600px] flex-col items-center gap-2 px-4 py-8 text-center sm:px-6">
+            <p className="font-display text-lg uppercase tracking-[0.2em] text-white/80">
+              Drishyam
             </p>
             <p className="text-[12px] text-fog">
-              Designed by{" "}
-              <span className="font-medium text-flame/80">Kartik Pareek</span>
+              Powered by MovieBox catalog · Drishyam © 2026 · Designed by{" "}
+              <span className="font-medium text-accent/80">Kartik Pareek</span>
             </p>
             <p className="mt-1 max-w-md text-[11px] leading-relaxed text-fog/70">
-              Drashyam does not host, upload or store any content. All
-              metadata and streams are provided by third-party sources.
+              Drishyam does not host, upload or store any media files on its
+              servers. All metadata and streams are aggregated from publicly
+              available third-party sources.
             </p>
           </div>
         </footer>
