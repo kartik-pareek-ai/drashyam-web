@@ -9,7 +9,7 @@ import { getFavorites } from "@/lib/favorites";
 import type { CatalogItem, FavoriteItem, WatchHistoryItem } from "@/lib/types";
 import { Hero } from "@/components/Hero";
 import { Shelf } from "@/components/Shelf";
-import { MovieCard } from "@/components/MovieCard";
+import { MovieCard, MovieCardSkeleton } from "@/components/MovieCard";
 
 function historyToCatalog(item: WatchHistoryItem): CatalogItem {
   return {
@@ -124,12 +124,33 @@ export default function HomePage() {
           </div>
         )}
 
-        <Shelf
-          title="Trending Now"
-          items={discover.slice(featured ? 1 : 0)}
-          loading={loading}
-          href="/search"
-        />
+        <section className="mt-10 first:mt-0">
+          <div className="mb-4 flex items-baseline gap-3">
+            <h2 className="text-[17px] font-bold tracking-tight text-white">
+              Trending Now
+            </h2>
+            <Link
+              href="/search"
+              className="text-[12px] font-medium text-white/50 transition-colors hover:text-white"
+            >
+              Explore All &gt;
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {loading
+              ? Array.from({ length: 12 }).map((_, i) => (
+                  <MovieCardSkeleton key={i} />
+                ))
+              : discover
+                  .slice(featured ? 1 : 0)
+                  .map((item, i) => (
+                    <MovieCard
+                      key={`${item.id.provider}:${item.id.value}-${i}`}
+                      item={item}
+                    />
+                  ))}
+          </div>
+        </section>
 
         {continueWatching.length > 0 && (
           <Shelf
