@@ -175,6 +175,19 @@ impl AppState {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let mut sessions = self.sessions.lock().unwrap();
         sessions.retain(|_, s| !s.is_expired());
+        // Bound memory: each /api/play mints a session, so cap the map and
+        // evict the oldest entries when full.
+        const MAX_SESSIONS: usize = 8192;
+        if sessions.len() >= MAX_SESSIONS {
+            let mut by_age: Vec<_> = sessions
+                .iter()
+                .map(|(k, s)| (k.clone(), s.created))
+                .collect();
+            by_age.sort_by_key(|(_, created)| *created);
+            for (k, _) in by_age.into_iter().take(1024) {
+                sessions.remove(&k);
+            }
+        }
         sessions.insert(id.clone(), ProxySession::new(url, headers));
         id
     }

@@ -22,8 +22,9 @@ RUN apt-get update \
 COPY --from=backend /app/backend/target/release/drashyam-web-backend /usr/local/bin/
 COPY --from=frontend /app/frontend ./
 COPY start.sh /start.sh
-RUN chmod +x /start.sh
+RUN chmod +x /start.sh && chown -R node:node /app
 ENV API_ORIGIN=http://127.0.0.1:8080 \
     NODE_ENV=production
+USER node
 EXPOSE 3000
 CMD ["/start.sh"]
