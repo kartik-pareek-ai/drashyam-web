@@ -109,7 +109,7 @@ fn is_private_peer(peer: IpAddr) -> bool {
     }
 }
 
-fn client_ip(headers: &axum::http::HeaderMap, peer: IpAddr) -> IpAddr {
+pub fn client_ip(headers: &axum::http::HeaderMap, peer: IpAddr) -> IpAddr {
     let allowed = match trusted_proxies() {
         Some(list) => list.contains(&peer),
         None => is_private_peer(peer),
