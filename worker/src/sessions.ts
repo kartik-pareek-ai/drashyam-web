@@ -11,10 +11,10 @@
 // Legacy format (read-only, for sessions minted before the v2 rollout):
 //   base64url(JSON) + "." + base64url(HMAC-SHA256(secret, JSON)).
 //
-// Manifest-issued URLs carry an extra `t` param = HMAC(secret, session_id|scope)
-// where scope = origin + directory path of the upstream URL. DASH players
-// substitute $...$ template tokens in the filename only, so signing the
-// directory keeps `t` valid after substitution and across segment hosts.
+// Manifest-issued URLs carry an extra `t` param = HMAC(secret, session_id|origin)
+// which replaces the Rust `issued_reference` set: only URLs on origins a
+// rewritten manifest pointed at can be fetched back as playlists/segments.
+// Origin scope survives DASH $...$ substitution anywhere in the path.
 
 export interface SessionPayload {
   /** upstream URL (session's own media/manifest) */
@@ -173,10 +173,13 @@ export async function readSession(secret: string, sessionId: string): Promise<Se
   return parsePayload(json);
 }
 
-// Authorization scope for a manifest-issued URL: scheme://host[:port] +
-// directory path. DASH template substitution only rewrites the filename, so
-// the scope survives it; signing it also covers segments on sibling hosts.
-// Root-level files have no directory scope — they fall back to the exact URL.
+// Authorization scope for a manifest-issued URL: the origin
+// (scheme://host[:port]). DASH players may substitute $...$ template tokens
+// anywhere in the path — filename, root-level file, or even a directory
+// component — and the verifier only ever sees the substituted URL, so no
+// path-derived scope survives in general. The origin is the only stable
+// scope; it matches how the Rust proxy treats manifest-discovered hosts.
+// Upstream per-URL signatures still guard the actual content.
 function urlScope(raw: string): string | null {
   let u: URL;
   try {
@@ -184,9 +187,7 @@ function urlScope(raw: string): string | null {
   } catch {
     return null;
   }
-  const idx = u.pathname.lastIndexOf("/");
-  if (idx <= 0) return null;
-  return `${u.protocol}//${u.host}${u.pathname.slice(0, idx + 1)}`;
+  return `${u.protocol}//${u.host}`;
 }
 
 function manifestMaterial(sessionId: string, upstreamUrl: string): string {

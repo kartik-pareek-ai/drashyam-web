@@ -147,6 +147,11 @@ export function StreamPicker({
             /* Worker unreachable — keep the proxy URL */
           }
         }
+        // The probe is async — the user may have switched episode meanwhile.
+        if (seq !== requestSeq.current) {
+          setStarting(false);
+          return;
+        }
         const a = document.createElement("a");
         a.href = href;
         a.download = "";
