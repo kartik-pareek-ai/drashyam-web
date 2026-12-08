@@ -1,14 +1,20 @@
 // Stateless CDN-proxy sessions for the Cloudflare Worker at /v/{session}.
 //
 // The Worker cannot call the MovieBox API (its egress is blocked), so this
-// backend mints the same signed session tokens the Worker verifies: the
-// payload is base64url(JSON) + "." + base64url(HMAC-SHA256(secret, JSON)).
+// backend mints the same session tokens the Worker decrypts: the payload is
+// JSON encrypted with AES-256-GCM (key = SHA-256(secret), random 96-bit nonce)
+// and formatted as "v2.<b64u(iv)>.<b64u(ciphertext)>". Encryption — not just
+// signing — because the payload carries the upstream URL and playback headers
+// and the token travels inside the watch-page URL.
 // Must stay byte-compatible with worker/src/sessions.ts.
 
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Key, Nonce,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use hmac::{Hmac, Mac};
 use serde::Serialize;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::state::StreamKind;
 
@@ -73,15 +79,20 @@ pub fn create_cdn_session(
     };
     let json = serde_json::to_string(&payload).expect("cdn payload serializes");
 
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
-        .expect("hmac accepts any key length");
-    mac.update(json.as_bytes());
-    let sig = mac.finalize().into_bytes();
+    let key_bytes = Sha256::digest(secret.as_bytes());
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
+    // uuid v4 is already a dependency; its 122 random bits cover the 96-bit
+    // nonce with negligible collision risk at our volume.
+    let nonce_bytes = uuid::Uuid::new_v4().into_bytes();
+    let nonce = Nonce::from_slice(&nonce_bytes[..12]);
+    let ct = cipher
+        .encrypt(nonce, json.as_bytes())
+        .expect("aes-gcm encryption cannot fail");
 
     format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(json.as_bytes()),
-        URL_SAFE_NO_PAD.encode(sig)
+        "v2.{}.{}",
+        URL_SAFE_NO_PAD.encode(&nonce_bytes[..12]),
+        URL_SAFE_NO_PAD.encode(ct)
     )
 }
 

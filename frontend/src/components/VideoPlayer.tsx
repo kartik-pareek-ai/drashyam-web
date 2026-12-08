@@ -24,6 +24,9 @@ interface VideoPlayerProps {
   subtitles?: SubtitleOption[];
   /** proxy URL for a subtitle (built from session + subtitle.url) */
   subtitleProxyUrl?: (sub: SubtitleOption) => string;
+  /** fired once when playback falls back from the CDN URL to the API proxy,
+   *  so the page can point subtitles/downloads at the same working path */
+  onCdnFallback?: () => void;
   startPosition?: number;
   onProgress?: (info: ProgressInfo) => void;
   onEnded?: () => void;
@@ -36,6 +39,7 @@ export function VideoPlayer({
   title,
   subtitles = [],
   subtitleProxyUrl,
+  onCdnFallback,
   startPosition = 0,
   onProgress,
   onEnded,
@@ -54,9 +58,11 @@ export function VideoPlayer({
   const startedRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
+  const onCdnFallbackRef = useRef(onCdnFallback);
   const cuesRef = useRef<Cue[]>([]);
   onProgressRef.current = onProgress;
   onEndedRef.current = onEnded;
+  onCdnFallbackRef.current = onCdnFallback;
   cuesRef.current = cues;
 
   const attemptCdn = !!cdnUrl && !useProxy;
@@ -77,10 +83,12 @@ export function VideoPlayer({
     startedRef.current = false;
     let cancelled = false;
     // If the CDN path never reaches playback, retry once via the API proxy.
-    const fallback = () => {
-      if (!cancelled && attemptCdn && !startedRef.current) setUseProxy(true);
+    const goProxy = () => {
+      if (cancelled || !attemptCdn || startedRef.current) return;
+      onCdnFallbackRef.current?.();
+      setUseProxy(true);
     };
-    const watchdog = window.setTimeout(fallback, 20_000);
+    const watchdog = window.setTimeout(goProxy, 20_000);
 
     async function setup(vid: HTMLVideoElement) {
       if (kind === "dash") {
@@ -98,7 +106,7 @@ export function VideoPlayer({
         player.on(dashjs.MediaPlayer.events.ERROR, () => {
           if (cancelled) return;
           if (attemptCdn && !startedRef.current) {
-            setUseProxy(true);
+            goProxy();
           } else {
             setError("Stream playback failed. Try another source.");
           }
@@ -118,7 +126,7 @@ export function VideoPlayer({
               if (cancelled) return;
               if (data.fatal) {
                 if (attemptCdn && !startedRef.current) {
-                  setUseProxy(true);
+                  goProxy();
                 } else {
                   setError("Stream playback failed. Try another source.");
                 }
@@ -172,7 +180,7 @@ export function VideoPlayer({
     };
     const onErr = () => {
       if (attemptCdn && !startedRef.current) {
-        setUseProxy(true);
+        goProxy();
       } else {
         setError("Playback failed. The stream may have expired — go back and retry.");
       }

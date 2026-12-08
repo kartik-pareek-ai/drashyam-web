@@ -26,6 +26,27 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+// Best-effort per-IP throttle for /v/. Worker isolates are ephemeral, so this
+// is per-isolate rather than global — it raises the cost of hammering one
+// session; Cloudflare's daily request cap and the 6h session expiry bound
+// total abuse. Segment fetches run ~1 per few seconds per viewer.
+const WINDOW_MS = 60_000;
+const MAX_PER_WINDOW = 600;
+const hits = new Map<string, { count: number; reset: number }>();
+
+function rateLimited(request: Request): boolean {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const now = Date.now();
+  const entry = hits.get(ip);
+  if (!entry || now > entry.reset) {
+    if (hits.size > 10_000) hits.clear();
+    hits.set(ip, { count: 1, reset: now + WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > MAX_PER_WINDOW;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -38,8 +59,12 @@ export default {
       if (path === "/api/health" && request.method === "GET") {
         res = json({ ok: true, service: "drishyam-cdn" });
       } else if (isProxy && request.method === "GET") {
-        const sessionId = path.slice("/v/".length);
-        res = await proxyGet(request, sessionId, { secret: env.SESSION_SECRET });
+        if (rateLimited(request)) {
+          res = json({ error: "rate limited" }, 429);
+        } else {
+          const sessionId = path.slice("/v/".length);
+          res = await proxyGet(request, sessionId, { secret: env.SESSION_SECRET });
+        }
       } else {
         res = json({ error: "not found" }, 404);
       }

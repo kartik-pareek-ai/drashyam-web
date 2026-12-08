@@ -1,12 +1,20 @@
 // Stateless proxy sessions for Workers: the Rust backend keeps sessions in a
 // HashMap, but Worker isolates are ephemeral — so the session payload is
-// embedded in the session_id itself, signed with HMAC-SHA256.
+// embedded in the session_id itself.
 //
-// session_id = base64url(JSON payload) + "." + base64url(HMAC-SHA256(secret, payload))
+// v2 format (current): "v2." + base64url(12-byte IV) + "." + base64url(AES-256-GCM ciphertext).
+//   Key = SHA-256(SESSION_SECRET). The payload carries the upstream URL and
+//   playback headers (incl. CDN cookies), so it is encrypted, not just signed —
+//   a leaked watch link must not disclose them. Must stay byte-compatible with
+//   backend/src/cdn.rs.
 //
-// Manifest-issued URLs carry an extra `t` param = HMAC(secret, session_id|url)
-// which replaces the Rust `issued_reference` set: only URLs we emitted inside a
-// rewritten manifest can be fetched back as playlists.
+// Legacy format (read-only, for sessions minted before the v2 rollout):
+//   base64url(JSON) + "." + base64url(HMAC-SHA256(secret, JSON)).
+//
+// Manifest-issued URLs carry an extra `t` param = HMAC(secret, session_id|scope)
+// where scope = origin + directory path of the upstream URL. DASH players
+// substitute $...$ template tokens in the filename only, so signing the
+// directory keeps `t` valid after substitution and across segment hosts.
 
 export interface SessionPayload {
   /** upstream URL (session's own media/manifest) */
@@ -23,6 +31,7 @@ export interface SessionPayload {
 
 const SESSION_TTL_SECONDS = 6 * 3600;
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 function b64uEncode(data: string | Uint8Array): string {
   const bytes = typeof data === "string" ? encoder.encode(data) : data;
@@ -49,6 +58,11 @@ async function hmacSha256(secret: string, data: string): Promise<Uint8Array> {
   );
   const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(data));
   return new Uint8Array(sig);
+}
+
+async function aesKey(secret: string, usages: ("encrypt" | "decrypt")[]): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest("SHA-256", encoder.encode(secret));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, usages);
 }
 
 function hostOf(raw: string): string | null {
@@ -89,18 +103,54 @@ export async function createSession(
     e: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
   const json = JSON.stringify(payload);
-  const sig = await hmacSha256(secret, json);
-  return `${b64uEncode(json)}.${b64uEncode(sig)}`;
+  const key = await aesKey(secret, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoder.encode(json));
+  return `v2.${b64uEncode(iv)}.${b64uEncode(new Uint8Array(ct))}`;
+}
+
+function parsePayload(json: string): SessionPayload | null {
+  try {
+    const payload = JSON.parse(json) as SessionPayload;
+    if (!payload.u || !Array.isArray(payload.h) || !Array.isArray(payload.hosts)) return null;
+    if (typeof payload.e !== "number" || payload.e < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 export async function readSession(secret: string, sessionId: string): Promise<SessionPayload | null> {
+  if (sessionId.startsWith("v2.")) {
+    const parts = sessionId.split(".");
+    if (parts.length !== 3) return null;
+    let key: CryptoKey;
+    try {
+      key = await aesKey(secret, ["decrypt"]);
+    } catch {
+      return null;
+    }
+    let plain: ArrayBuffer;
+    try {
+      plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64uDecode(parts[1]) as BufferSource },
+        key,
+        b64uDecode(parts[2]) as BufferSource,
+      );
+    } catch {
+      return null;
+    }
+    return parsePayload(decoder.decode(plain));
+  }
+
+  // Legacy HMAC-signed format.
   const dot = sessionId.lastIndexOf(".");
   if (dot <= 0) return null;
   const payloadPart = sessionId.slice(0, dot);
   const sigPart = sessionId.slice(dot + 1);
   let json: string;
   try {
-    json = new TextDecoder().decode(b64uDecode(payloadPart));
+    json = decoder.decode(b64uDecode(payloadPart));
   } catch {
     return null;
   }
@@ -120,20 +170,34 @@ export async function readSession(secret: string, sessionId: string): Promise<Se
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= given[i] ^ expected[i];
   if (diff !== 0) return null;
+  return parsePayload(json);
+}
+
+// Authorization scope for a manifest-issued URL: scheme://host[:port] +
+// directory path. DASH template substitution only rewrites the filename, so
+// the scope survives it; signing it also covers segments on sibling hosts.
+// Root-level files have no directory scope — they fall back to the exact URL.
+function urlScope(raw: string): string | null {
+  let u: URL;
   try {
-    const payload = JSON.parse(json) as SessionPayload;
-    if (!payload.u || !Array.isArray(payload.h) || !Array.isArray(payload.hosts)) return null;
-    if (typeof payload.e !== "number" || payload.e < Math.floor(Date.now() / 1000)) return null;
-    return payload;
+    u = new URL(raw);
   } catch {
     return null;
   }
+  const idx = u.pathname.lastIndexOf("/");
+  if (idx <= 0) return null;
+  return `${u.protocol}//${u.host}${u.pathname.slice(0, idx + 1)}`;
 }
 
-// Signature for a manifest-issued URL: proves this exact URL was emitted by a
-// manifest we rewrote for this session (replaces Rust's issued_reference set).
+function manifestMaterial(sessionId: string, upstreamUrl: string): string {
+  const scope = urlScope(upstreamUrl);
+  return scope ? `${sessionId}|s|${scope}` : `${sessionId}|u|${upstreamUrl}`;
+}
+
+// Signature for a manifest-issued URL: proves this URL lives under a directory
+// a rewritten manifest pointed at for this session.
 export async function signManifestUrl(secret: string, sessionId: string, upstreamUrl: string): Promise<string> {
-  const sig = await hmacSha256(secret, `${sessionId}|${upstreamUrl}`);
+  const sig = await hmacSha256(secret, manifestMaterial(sessionId, upstreamUrl));
   return b64uEncode(sig);
 }
 

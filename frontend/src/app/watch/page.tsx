@@ -12,9 +12,6 @@ import { VideoPlayer, type ProgressInfo } from "@/components/VideoPlayer";
 interface WatchParams {
   session: string;
   kind: "file" | "dash" | "hls";
-  /** Absolute Cloudflare Worker URL for the same stream (video bytes bypass
-   *  the API server). Empty when the backend didn't provide one. */
-  cdn: string;
   title: string;
   provider: string;
   id: string;
@@ -53,7 +50,6 @@ function WatchInner() {
     () => ({
       session: sp.get("session") ?? "",
       kind: (sp.get("kind") as WatchParams["kind"]) ?? "file",
-      cdn: sp.get("cdn") ?? "",
       title: sp.get("title") ?? "",
       provider: sp.get("provider") ?? "moviebox",
       id: sp.get("id") ?? "",
@@ -70,6 +66,33 @@ function WatchInner() {
     }),
     [sp],
   );
+
+  // The CDN URL travels via sessionStorage (keyed by session id), not the
+  // query string — a crafted watch link can't redirect media/subtitle/
+  // download traffic to an arbitrary host.
+  const cdn = useMemo(() => {
+    try {
+      const raw = sessionStorage.getItem("drashyam-cdn");
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (
+        parsed &&
+        parsed.session === p.session &&
+        typeof parsed.url === "string" &&
+        parsed.url.startsWith("https://")
+      ) {
+        return parsed.url as string;
+      }
+    } catch {
+      /* ignore */
+    }
+    return "";
+  }, [p.session]);
+
+  // Once the player falls back to the API proxy, subtitles and downloads must
+  // follow it — the Worker path is known-bad for this session.
+  const [playerOnProxy, setPlayerOnProxy] = useState(false);
+  useEffect(() => setPlayerOnProxy(false), [p.session]);
+  const mediaCdn = playerOnProxy ? "" : cdn;
 
   const lastReport = useRef(0);
   const lastPos = useRef(0);
@@ -122,10 +145,10 @@ function WatchInner() {
   const subtitleProxyUrl = useCallback(
     (sub: SubtitleOption) =>
       // Subtitle fetches are small — prefer whichever proxy the player is on.
-      p.cdn
-        ? `${p.cdn}?u=${encodeURIComponent(sub.url)}`
+      mediaCdn
+        ? `${mediaCdn}?u=${encodeURIComponent(sub.url)}`
         : proxyUrl(p.session, sub.url),
-    [p.session, p.cdn],
+    [p.session, mediaCdn],
   );
 
   if (!p.session) {
@@ -169,8 +192,8 @@ function WatchInner() {
         {p.kind === "file" && (
           <a
             href={
-              p.cdn
-                ? `${p.cdn}?dl=${encodeURIComponent(`${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`)}`
+              mediaCdn
+                ? `${mediaCdn}?dl=${encodeURIComponent(`${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`)}`
                 : downloadUrl(
                     p.session,
                     `${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`,
@@ -186,11 +209,12 @@ function WatchInner() {
 
       <VideoPlayer
         sessionId={p.session}
-        cdnUrl={p.cdn || undefined}
+        cdnUrl={cdn || undefined}
         kind={p.kind}
         title={p.title}
         subtitles={p.sub ? [p.sub] : []}
         subtitleProxyUrl={subtitleProxyUrl}
+        onCdnFallback={() => setPlayerOnProxy(true)}
         onProgress={reportProgress}
         onEnded={onEnded}
       />

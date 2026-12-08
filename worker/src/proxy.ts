@@ -374,21 +374,22 @@ async function rewriteM3u8(text: string, playlistUrl: string, mc: ManifestCtx): 
     return null;
   }
   const outLines: string[] = [];
+  let outLen = 0;
   for (const line of text.split("\n")) {
-    if (outLines.join("\n").length > MAX_MANIFEST_BYTES || line.length > 16384) return null;
+    if (line.length > 16384 || outLen > MAX_MANIFEST_BYTES) return null;
     const trimmedEnd = line.replace(/\r$/, "");
+    let outLine: string;
     if (trimmedEnd.startsWith("#")) {
-      if (trimmedEnd.includes("URI=")) {
-        outLines.push(await rewriteTagUris(trimmedEnd, base, mc));
-      } else {
-        outLines.push(trimmedEnd);
-      }
+      outLine = trimmedEnd.includes("URI=")
+        ? await rewriteTagUris(trimmedEnd, base, mc)
+        : trimmedEnd;
     } else if (trimmedEnd.trim() === "") {
-      outLines.push("");
+      outLine = "";
     } else {
-      const wrapped = await wrapReference(trimmedEnd.trim(), base, mc);
-      outLines.push(wrapped ?? trimmedEnd.trim());
+      outLine = (await wrapReference(trimmedEnd.trim(), base, mc)) ?? trimmedEnd.trim();
     }
+    outLen += outLine.length + 1;
+    outLines.push(outLine);
   }
   const out = outLines.join("\n");
   return out.length <= MAX_MANIFEST_BYTES ? out : null;
@@ -716,17 +717,17 @@ export async function proxyGet(request: Request, sessionId: string, ctx: Ctx): P
     headers.set("content-type", "application/octet-stream");
   }
 
-  // Rebuild stream: held chunks + remaining reader.
+  // Rebuild stream: held chunks up front, then pull()-driven reads so a slow
+  // client applies backpressure instead of buffering the whole file in memory.
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(controller) {
+      for (const c of held) controller.enqueue(c);
+    },
+    async pull(controller) {
       try {
-        for (const c of held) controller.enqueue(c);
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) controller.enqueue(value);
-        }
-        controller.close();
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else if (value) controller.enqueue(value);
       } catch (e) {
         controller.error(e);
       }
