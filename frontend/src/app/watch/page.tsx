@@ -12,6 +12,9 @@ import { VideoPlayer, type ProgressInfo } from "@/components/VideoPlayer";
 interface WatchParams {
   session: string;
   kind: "file" | "dash" | "hls";
+  /** Absolute Cloudflare Worker URL for the same stream (video bytes bypass
+   *  the API server). Empty when the backend didn't provide one. */
+  cdn: string;
   title: string;
   provider: string;
   id: string;
@@ -50,6 +53,7 @@ function WatchInner() {
     () => ({
       session: sp.get("session") ?? "",
       kind: (sp.get("kind") as WatchParams["kind"]) ?? "file",
+      cdn: sp.get("cdn") ?? "",
       title: sp.get("title") ?? "",
       provider: sp.get("provider") ?? "moviebox",
       id: sp.get("id") ?? "",
@@ -116,8 +120,12 @@ function WatchInner() {
   }, [p]);
 
   const subtitleProxyUrl = useCallback(
-    (sub: SubtitleOption) => proxyUrl(p.session, sub.url),
-    [p.session],
+    (sub: SubtitleOption) =>
+      // Subtitle fetches are small — prefer whichever proxy the player is on.
+      p.cdn
+        ? `${p.cdn}?u=${encodeURIComponent(sub.url)}`
+        : proxyUrl(p.session, sub.url),
+    [p.session, p.cdn],
   );
 
   if (!p.session) {
@@ -160,10 +168,14 @@ function WatchInner() {
         )}
         {p.kind === "file" && (
           <a
-            href={downloadUrl(
-              p.session,
-              `${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`,
-            )}
+            href={
+              p.cdn
+                ? `${p.cdn}?dl=${encodeURIComponent(`${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`)}`
+                : downloadUrl(
+                    p.session,
+                    `${p.title}${p.stype === 2 && p.episode > 0 ? ` S${p.season}E${p.episode}` : ""}`,
+                  )
+            }
             className="btn btn-ghost inline-flex items-center gap-1.5 text-[13px]"
             download
           >
@@ -174,6 +186,7 @@ function WatchInner() {
 
       <VideoPlayer
         sessionId={p.session}
+        cdnUrl={p.cdn || undefined}
         kind={p.kind}
         title={p.title}
         subtitles={p.sub ? [p.sub] : []}

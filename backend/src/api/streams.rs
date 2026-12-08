@@ -104,6 +104,11 @@ pub struct PlayResponse {
     pub proxy_url: String,
     pub source_label: String,
     pub filename: String,
+    /// Absolute Cloudflare Worker URL serving the same stream — video bytes
+    /// flow through the Worker (free bandwidth) instead of this server.
+    /// Absent when CDN_PROXY_BASE/CDN_PROXY_SECRET are not configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdn_url: Option<String>,
 }
 
 /// Resolve a Release into a playable PlaybackSource (per provider rules),
@@ -209,11 +214,12 @@ pub async fn play(State(state): State<Arc<AppState>>, Json(body): Json<PlayReque
         ));
     }
 
-    let session_id = state.create_session(source.url.clone(), headers);
+    let session_id = state.create_session(source.url.clone(), headers.clone());
 
-    // Register provider-verified subtitle hosts so the player's `u=` fetches
-    // for captions pass the session allowlist. Best-effort: failure only
-    // means subtitles on exotic hosts won't load.
+    // Collect provider-verified subtitle hosts so both proxies' `u=` fetches
+    // for captions pass their allowlists. Best-effort: failure only means
+    // subtitles on exotic hosts won't load.
+    let mut subtitle_hosts: Vec<String> = Vec::new();
     if body.captions.unwrap_or(true) && release.provider == ProviderKind::MovieBox {
         if let (Some(resource_id), Some(session)) = (
             release.resource_id.as_deref(),
@@ -238,6 +244,7 @@ pub async fn play(State(state): State<Arc<AppState>>, Json(body): Json<PlayReque
                         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
                     {
                         session.allow_host(&host);
+                        subtitle_hosts.push(host);
                     }
                 }
             }
@@ -245,12 +252,16 @@ pub async fn play(State(state): State<Arc<AppState>>, Json(body): Json<PlayReque
     }
 
     let kind = StreamKind::detect(&source.url);
+    let cdn_url = crate::cdn::cdn_config().map(|cfg| {
+        crate::cdn::cdn_url_for(&cfg, &source.url, &headers, &subtitle_hosts, kind)
+    });
     let response = PlayResponse {
         session_id: session_id.clone(),
         kind,
         proxy_url: format!("/api/proxy/{session_id}"),
         source_label: source.source_label,
         filename: release.filename,
+        cdn_url,
     };
     Json(response).into_response()
 }

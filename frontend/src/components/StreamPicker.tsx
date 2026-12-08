@@ -129,7 +129,10 @@ export function StreamPicker({
       if (download) {
         if (res.kind !== "file") throw new Error("This server returned a playlist. Try another provider for a file download.");
         const a = document.createElement("a");
-        a.href = downloadUrl(res.session_id, details.title + (episode ? ` S${season}E${episode}` : ""));
+        // Prefer the Worker CDN URL so the download doesn't burn API bandwidth.
+        a.href = res.cdn_url
+          ? `${res.cdn_url}?dl=${encodeURIComponent(details.title + (episode ? ` S${season}E${episode}` : ""))}`
+          : downloadUrl(res.session_id, details.title + (episode ? ` S${season}E${episode}` : ""));
         a.download = "";
         a.click();
         setStarting(false);
@@ -151,6 +154,7 @@ export function StreamPicker({
         cover: details.poster_url ?? "",
         duration: details.duration ?? "",
       });
+      if (res.cdn_url) params.set("cdn", res.cdn_url);
       if (subIndex > 0 && subOptions[subIndex - 1]) {
         params.set("sub", subOptions[subIndex - 1].url);
         params.set("subname", subOptions[subIndex - 1].name);

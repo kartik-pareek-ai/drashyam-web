@@ -1,4 +1,5 @@
 mod api;
+mod cdn;
 mod middleware;
 mod proxy;
 mod ssrf;
