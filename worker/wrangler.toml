@@ -1,0 +1,8 @@
+name = "drishyam-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+ALLOWED_ORIGINS = ""
+
+# Secret (set once): wrangler secret put SESSION_SECRET

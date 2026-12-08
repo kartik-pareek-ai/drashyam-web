@@ -104,6 +104,9 @@ export interface PlayResponse {
   proxy_url: string;
   source_label: string;
   filename: string;
+  /** Absolute Cloudflare Worker URL serving the stream — video bytes bypass
+   *  the API server's bandwidth. Absent when not configured. */
+  cdn_url?: string | null;
 }
 
 export interface ProviderInfo {

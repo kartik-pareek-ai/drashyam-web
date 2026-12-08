@@ -128,8 +128,32 @@ export function StreamPicker({
       if (seq !== requestSeq.current) { setStarting(false); return; }
       if (download) {
         if (res.kind !== "file") throw new Error("This server returned a playlist. Try another provider for a file download.");
+        const dlName = details.title + (episode ? ` S${season}E${episode}` : "");
+        // Prefer the Worker CDN URL so the download doesn't burn API
+        // bandwidth — but probe it first so a dead Worker falls back to the
+        // Render proxy instead of handing the user a broken link.
+        let href = downloadUrl(res.session_id, dlName);
+        if (res.cdn_url) {
+          const cdnHref = `${res.cdn_url}?dl=${encodeURIComponent(dlName)}`;
+          try {
+            const probe = await fetch(cdnHref, {
+              headers: { Range: "bytes=0-0" },
+            });
+            void probe.body?.cancel();
+            if (probe.ok || probe.status === 206 || probe.status === 416) {
+              href = cdnHref;
+            }
+          } catch {
+            /* Worker unreachable — keep the proxy URL */
+          }
+        }
+        // The probe is async — the user may have switched episode meanwhile.
+        if (seq !== requestSeq.current) {
+          setStarting(false);
+          return;
+        }
         const a = document.createElement("a");
-        a.href = downloadUrl(res.session_id, details.title + (episode ? ` S${season}E${episode}` : ""));
+        a.href = href;
         a.download = "";
         a.click();
         setStarting(false);
@@ -151,6 +175,19 @@ export function StreamPicker({
         cover: details.poster_url ?? "",
         duration: details.duration ?? "",
       });
+      // Hand the CDN URL to the watch page via sessionStorage — keeping it
+      // out of the query string means a crafted link can't point playback,
+      // subtitles or downloads at an arbitrary host.
+      if (res.cdn_url) {
+        try {
+          sessionStorage.setItem(
+            "drashyam-cdn",
+            JSON.stringify({ session: res.session_id, url: res.cdn_url }),
+          );
+        } catch {
+          /* storage full/blocked — player just uses the proxy */
+        }
+      }
       if (subIndex > 0 && subOptions[subIndex - 1]) {
         params.set("sub", subOptions[subIndex - 1].url);
         params.set("subname", subOptions[subIndex - 1].name);

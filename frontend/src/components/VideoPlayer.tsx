@@ -16,11 +16,17 @@ export interface ProgressInfo {
 
 interface VideoPlayerProps {
   sessionId: string;
+  /** Absolute Worker CDN URL for the same stream — video bytes bypass the API
+   *  server's bandwidth. Falls back to the API proxy on failure. */
+  cdnUrl?: string;
   kind: "file" | "dash" | "hls";
   title?: string;
   subtitles?: SubtitleOption[];
   /** proxy URL for a subtitle (built from session + subtitle.url) */
   subtitleProxyUrl?: (sub: SubtitleOption) => string;
+  /** fired once when playback falls back from the CDN URL to the API proxy,
+   *  so the page can point subtitles/downloads at the same working path */
+  onCdnFallback?: () => void;
   startPosition?: number;
   onProgress?: (info: ProgressInfo) => void;
   onEnded?: () => void;
@@ -28,10 +34,12 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   sessionId,
+  cdnUrl,
   kind,
   title,
   subtitles = [],
   subtitleProxyUrl,
+  onCdnFallback,
   startPosition = 0,
   onProgress,
   onEnded,
@@ -44,14 +52,27 @@ export function VideoPlayer({
   const [activeCue, setActiveCue] = useState<Cue | null>(null);
   const dashRef = useRef<MediaPlayerClass | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  // CDN-first playback: start on the Worker URL, fall back to the API proxy
+  // once per session if the CDN path fails before playback begins.
+  const [useProxy, setUseProxy] = useState(false);
+  const startedRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
+  const onCdnFallbackRef = useRef(onCdnFallback);
   const cuesRef = useRef<Cue[]>([]);
   onProgressRef.current = onProgress;
   onEndedRef.current = onEnded;
+  onCdnFallbackRef.current = onCdnFallback;
   cuesRef.current = cues;
 
-  const src = proxyUrl(sessionId);
+  const attemptCdn = !!cdnUrl && !useProxy;
+  const src = attemptCdn ? cdnUrl! : proxyUrl(sessionId);
+
+  // New stream => give the CDN path another chance.
+  useEffect(() => {
+    setUseProxy(false);
+    startedRef.current = false;
+  }, [sessionId, cdnUrl]);
 
   // ---- player init ----
   useEffect(() => {
@@ -59,7 +80,15 @@ export function VideoPlayer({
     if (!video) return;
     setLoading(true);
     setError(null);
+    startedRef.current = false;
     let cancelled = false;
+    // If the CDN path never reaches playback, retry once via the API proxy.
+    const goProxy = () => {
+      if (cancelled || !attemptCdn || startedRef.current) return;
+      onCdnFallbackRef.current?.();
+      setUseProxy(true);
+    };
+    const watchdog = window.setTimeout(goProxy, 20_000);
 
     async function setup(vid: HTMLVideoElement) {
       if (kind === "dash") {
@@ -75,7 +104,12 @@ export function VideoPlayer({
         player.initialize(vid, src, true);
         dashRef.current = player;
         player.on(dashjs.MediaPlayer.events.ERROR, () => {
-          if (!cancelled) setError("Stream playback failed. Try another source.");
+          if (cancelled) return;
+          if (attemptCdn && !startedRef.current) {
+            goProxy();
+          } else {
+            setError("Stream playback failed. Try another source.");
+          }
         });
       } else if (kind === "hls") {
         if (vid.canPlayType("application/vnd.apple.mpegurl")) {
@@ -89,8 +123,13 @@ export function VideoPlayer({
             hls.loadSource(src);
             hls.attachMedia(vid);
             hls.on(Hls.Events.ERROR, (_e, data) => {
-              if (data.fatal && !cancelled) {
-                setError("Stream playback failed. Try another source.");
+              if (cancelled) return;
+              if (data.fatal) {
+                if (attemptCdn && !startedRef.current) {
+                  goProxy();
+                } else {
+                  setError("Stream playback failed. Try another source.");
+                }
               }
             });
             hlsRef.current = hls;
@@ -107,6 +146,7 @@ export function VideoPlayer({
     setup(video);
 
     const onCanPlay = () => {
+      startedRef.current = true;
       setLoading(false);
       if (startPosition > 5) {
         video.currentTime = startPosition;
@@ -138,7 +178,13 @@ export function VideoPlayer({
       });
       onEndedRef.current?.();
     };
-    const onErr = () => setError("Playback failed. The stream may have expired — go back and retry.");
+    const onErr = () => {
+      if (attemptCdn && !startedRef.current) {
+        goProxy();
+      } else {
+        setError("Playback failed. The stream may have expired — go back and retry.");
+      }
+    };
 
     video.addEventListener("canplay", onCanPlay);
     video.addEventListener("timeupdate", onTime);
@@ -147,6 +193,7 @@ export function VideoPlayer({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(watchdog);
       video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("timeupdate", onTime);
       video.removeEventListener("ended", onEnded);
@@ -157,7 +204,7 @@ export function VideoPlayer({
       hlsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, kind]);
+  }, [sessionId, kind, cdnUrl, useProxy]);
 
   // ---- subtitles ----
   useEffect(() => {

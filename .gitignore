@@ -22,3 +22,9 @@ out/
 .DS_Store
 Thumbs.db
 *.log
+
+# Worker
+worker/node_modules/
+worker/.dev.vars
+worker/wrangler-dev.log
+worker/.wrangler/

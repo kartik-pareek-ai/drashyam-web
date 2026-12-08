@@ -42,6 +42,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function posterUrl(url: string | null | undefined): string {
   if (!url) return "";
+  // Poster CDNs are hotlink-open — serve the image straight from the CDN so
+  // no bytes touch the API server. Absolute URLs only.
+  if (/^https?:\/\//i.test(url)) return url;
   return `${API_BASE}/api/poster?url=${encodeURIComponent(url)}`;
 }
 
